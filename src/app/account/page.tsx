@@ -1,13 +1,15 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
-import { User, Lock, CheckCircle, AlertCircle } from 'lucide-react';
+import { User, Lock, CheckCircle, AlertCircle, ShieldAlert } from 'lucide-react';
 
-interface Profile { id: number; name: string; email: string; role: string; }
+interface Profile { id: number; name: string; email: string; role: string; must_change_password?: boolean; }
 type AlertMsg = { type: 'success' | 'error'; message: string } | null;
 
 export default function AccountPage() {
+  const router = useRouter();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [profileForm, setProfileForm] = useState({ name: '', email: '' });
   const [pwForm, setPwForm] = useState({ current_password: '', new_password: '', confirm_password: '' });
@@ -49,8 +51,8 @@ export default function AccountPage() {
       setPwAlert({ type: 'error', message: 'New passwords do not match' });
       return;
     }
-    if (pwForm.new_password.length < 6) {
-      setPwAlert({ type: 'error', message: 'Password must be at least 6 characters' });
+    if (pwForm.new_password.length < 8) {
+      setPwAlert({ type: 'error', message: 'Password must be at least 8 characters' });
       return;
     }
     setSavingPw(true);
@@ -65,6 +67,10 @@ export default function AccountPage() {
     } else {
       setPwForm({ current_password: '', new_password: '', confirm_password: '' });
       setPwAlert({ type: 'success', message: 'Password changed successfully' });
+      if (profile?.must_change_password) {
+        // Flag cleared server-side; take them into the app
+        setTimeout(() => router.push('/dashboard'), 800);
+      }
     }
     setSavingPw(false);
   }
@@ -83,6 +89,20 @@ export default function AccountPage() {
     <AppShell>
       <div className="max-w-lg space-y-5">
         <h1 className="text-2xl font-medium text-gray-900">Account Settings</h1>
+
+        {profile.must_change_password && (
+          <div className="card p-5 bg-amber-50 border-2 border-amber-300 flex items-start gap-3">
+            <ShieldAlert size={22} className="text-amber-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-gray-900">Please set a new password</p>
+              <p className="text-sm text-gray-600 mt-0.5">
+                Your account is using a temporary password. For the safety of the
+                students&apos; information, choose your own password below before
+                continuing — the rest of the app is locked until you do.
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Profile card */}
         <div className="card p-6">

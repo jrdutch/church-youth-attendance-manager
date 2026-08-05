@@ -35,6 +35,7 @@ function initSchema(db: Database.Database) {
   try { db.exec('ALTER TABLE medical_info ADD COLUMN special_needs TEXT'); } catch {}
   try { db.exec('ALTER TABLE attendance ADD COLUMN picked_up_by TEXT'); } catch {}
   try { db.exec('ALTER TABLE students ADD COLUMN sacrament_prep TEXT'); } catch {}
+  try { db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0'); } catch {}
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -199,7 +200,9 @@ function seedDefaults(db: Database.Database) {
   const adminExists = db.prepare('SELECT id FROM users WHERE role = ? LIMIT 1').get('admin');
   if (!adminExists) {
     const hash = bcrypt.hashSync('admin123', 10);
-    db.prepare(`INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)`)
+    // must_change_password=1: the default credentials only work long enough
+    // to set a real password
+    db.prepare(`INSERT INTO users (name, email, password_hash, role, must_change_password) VALUES (?, ?, ?, ?, 1)`)
       .run('Administrator', 'admin@church.local', hash, 'admin');
 
     db.prepare(`INSERT INTO groups (name, description, type, color) VALUES (?, ?, ?, ?)`)
@@ -210,6 +213,18 @@ function seedDefaults(db: Database.Database) {
 
     console.log('Database initialized with default admin account and groups.');
     console.log('Default login: admin@church.local / admin123');
+  }
+
+  // Flag any account still using the well-known default password so the
+  // app forces a change at next login (checked every boot; one bcrypt
+  // compare per user is negligible)
+  const allUsers = db.prepare('SELECT id, password_hash, must_change_password FROM users WHERE is_active = 1').all() as
+    { id: number; password_hash: string; must_change_password: number }[];
+  for (const u of allUsers) {
+    if (!u.must_change_password && bcrypt.compareSync('admin123', u.password_hash)) {
+      db.prepare('UPDATE users SET must_change_password = 1 WHERE id = ?').run(u.id);
+      console.warn(`SECURITY: user #${u.id} is using the default password — forcing a change at next login.`);
+    }
   }
 
   // Always ensure service event types exist (idempotent seed)
@@ -274,15 +289,16 @@ export function getAllUsers() {
 
 export function createUser(name: string, email: string, password: string, role: string) {
   const hash = bcrypt.hashSync(password, 10);
+  // New users get a temp password from the admin — force them to set their own
   const result = getDb().prepare(`
-    INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)
+    INSERT INTO users (name, email, password_hash, role, must_change_password) VALUES (?, ?, ?, ?, 1)
   `).run(name, email, hash, role);
   return result.lastInsertRowid as number;
 }
 
-export function updateUser(id: number, data: Partial<{ name: string; email: string; role: string; is_active: number; password_hash: string }>) {
+export function updateUser(id: number, data: Partial<{ name: string; email: string; role: string; is_active: number; password_hash: string; must_change_password: number }>) {
   const db = getDb();
-  const allowed = ['name', 'email', 'role', 'is_active', 'password_hash'];
+  const allowed = ['name', 'email', 'role', 'is_active', 'password_hash', 'must_change_password'];
   const fields = Object.keys(data).filter(k => allowed.includes(k) && (data as Record<string, unknown>)[k] !== undefined).map(k => `${k} = ?`).join(', ');
   if (!fields) return;
   const values = Object.keys(data).filter(k => allowed.includes(k) && (data as Record<string, unknown>)[k] !== undefined).map(k => (data as Record<string, unknown>)[k]);
@@ -294,7 +310,10 @@ export function updateOwnProfile(userId: number, data: { name?: string; email?: 
   const updates: Record<string, unknown> = {};
   if (data.name?.trim()) updates.name = data.name.trim();
   if (data.email?.trim()) updates.email = data.email.toLowerCase().trim();
-  if (data.newPassword) updates.password_hash = bcrypt.hashSync(data.newPassword, 10);
+  if (data.newPassword) {
+    updates.password_hash = bcrypt.hashSync(data.newPassword, 10);
+    updates.must_change_password = 0; // user has now set their own password
+  }
   const fields = Object.keys(updates).map(k => `${k} = ?`).join(', ');
   if (!fields) return;
   db.prepare(`UPDATE users SET ${fields} WHERE id = ?`).run(...Object.values(updates), userId);
@@ -888,6 +907,7 @@ export interface DbUser {
   role: 'admin' | 'staff';
   is_active: number;
   created_at: string;
+  must_change_password: number;
 }
 
 export interface PublicUser {

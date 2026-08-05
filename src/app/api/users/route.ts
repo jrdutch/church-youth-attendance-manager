@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSession } from '@/lib/auth';
+import { getSession, validatePassword } from '@/lib/auth';
 import { getAllUsers, createUser } from '@/lib/db';
 
 export async function GET() {
@@ -16,6 +16,9 @@ export async function POST(req: NextRequest) {
   if (!name || !email || !password) {
     return NextResponse.json({ error: 'Name, email, and password required' }, { status: 400 });
   }
+
+  const policyError = validatePassword(password);
+  if (policyError) return NextResponse.json({ error: policyError }, { status: 400 });
 
   try {
     const id = createUser(name, email.toLowerCase().trim(), password, role || 'staff');

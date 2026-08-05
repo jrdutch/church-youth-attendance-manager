@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import crypto from 'crypto';
 import { getDb } from './db';
 
 const BACKUP_DIR = process.env.BACKUP_DIR
@@ -41,20 +42,55 @@ function findDriveBackupDir(): string | null {
   }
 }
 
-export function getDriveStatus(): { enabled: boolean; location: string | null } {
+// ── Encryption for cloud copies ─────────────────────────────────
+// The Google Drive copy leaves this computer, so it is encrypted with
+// AES-256-GCM using BACKUP_ENCRYPTION_KEY from .env.local. Without a key,
+// nothing is uploaded (fail secure) — local backups still work.
+// Decrypt with:  node scripts/decrypt-backup.js <file.enc>
+
+const ENC_MAGIC = Buffer.from('CHATTENC1');
+
+function getEncryptionKey(): Buffer | null {
+  const hex = process.env.BACKUP_ENCRYPTION_KEY;
+  if (!hex || !/^[0-9a-fA-F]{64}$/.test(hex)) return null;
+  return Buffer.from(hex, 'hex');
+}
+
+function encryptFile(data: Buffer, key: Buffer): Buffer {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(data), cipher.final()]);
+  return Buffer.concat([ENC_MAGIC, iv, cipher.getAuthTag(), ciphertext]);
+}
+
+export function getDriveStatus(): { enabled: boolean; location: string | null; encrypted: boolean } {
   const dir = findDriveBackupDir();
-  return { enabled: !!dir, location: dir };
+  const hasKey = !!getEncryptionKey();
+  return { enabled: !!dir && hasKey, location: dir, encrypted: hasKey };
 }
 
 function mirrorToDrive(localFile: string, filename: string) {
   const driveDir = findDriveBackupDir();
   if (!driveDir) return;
+  const key = getEncryptionKey();
+  if (!key) {
+    console.warn(
+      'Backup NOT copied to Google Drive: BACKUP_ENCRYPTION_KEY is not set in .env.local.\n' +
+      'Generate one with: openssl rand -hex 32  (cloud copies are only uploaded encrypted).'
+    );
+    return;
+  }
   try {
     if (!fs.existsSync(driveDir)) fs.mkdirSync(driveDir, { recursive: true });
-    fs.copyFileSync(localFile, path.join(driveDir, filename));
-    // Prune Drive copies to the same retention as local
+    const encrypted = encryptFile(fs.readFileSync(localFile), key);
+    fs.writeFileSync(path.join(driveDir, `${filename}.enc`), encrypted);
+    // Prune Drive copies to the same retention as local; also remove any
+    // old unencrypted copies from before encryption was enabled
+    for (const f of fs.readdirSync(driveDir)) {
+      if (f.endsWith('.db')) { try { fs.unlinkSync(path.join(driveDir, f)); } catch {} }
+    }
     const driveFiles = fs.readdirSync(driveDir)
-      .filter(f => f.endsWith('.db'))
+      .filter(f => f.endsWith('.enc'))
       .map(f => ({ f, mtime: fs.statSync(path.join(driveDir, f)).mtimeMs }))
       .sort((a, b) => b.mtime - a.mtime);
     for (const old of driveFiles.slice(KEEP_BACKUPS)) {

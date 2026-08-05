@@ -32,6 +32,17 @@ export async function middleware(req: NextRequest) {
       return NextResponse.redirect(new URL('/', req.url));
     }
 
+    // Users flagged to change their password can only reach the account page
+    if (session.mustChangePassword) {
+      const allowed = ['/account', '/api/account', '/api/auth/logout', '/api/auth/me'];
+      if (!allowed.some(p => pathname.startsWith(p))) {
+        if (pathname.startsWith('/api/')) {
+          return NextResponse.json({ error: 'Password change required' }, { status: 403 });
+        }
+        return NextResponse.redirect(new URL('/account', req.url));
+      }
+    }
+
     if (pathname.startsWith('/admin') && session.role !== 'admin') {
       if (pathname.startsWith('/api/')) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 });

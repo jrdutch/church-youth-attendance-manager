@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSession } from '@/lib/auth';
-import { getUserById, updateOwnProfile } from '@/lib/db';
+import { getSession, validatePassword, createSession, setSessionCookie } from '@/lib/auth';
+import { getUserById, updateOwnProfile, addAuditLog } from '@/lib/db';
 import bcrypt from 'bcryptjs';
 
 // GET /api/account — return own profile (name, email, role)
@@ -9,7 +9,10 @@ export async function GET() {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const user = getUserById(session.userId);
   if (!user) return NextResponse.json({ error: 'User not found' }, { status: 404 });
-  return NextResponse.json({ id: user.id, name: user.name, email: user.email, role: user.role });
+  return NextResponse.json({
+    id: user.id, name: user.name, email: user.email, role: user.role,
+    must_change_password: user.must_change_password === 1,
+  });
 }
 
 // PATCH /api/account — update own name, email, or password
@@ -30,11 +33,31 @@ export async function PATCH(req: NextRequest) {
     if (!valid) {
       return NextResponse.json({ error: 'Current password is incorrect' }, { status: 400 });
     }
-    if (new_password.length < 6) {
-      return NextResponse.json({ error: 'New password must be at least 6 characters' }, { status: 400 });
+    const policyError = validatePassword(new_password);
+    if (policyError) {
+      return NextResponse.json({ error: policyError }, { status: 400 });
+    }
+    if (new_password === current_password) {
+      return NextResponse.json({ error: 'New password must be different from the current one' }, { status: 400 });
     }
   }
 
   updateOwnProfile(session.userId, { name, email, newPassword: new_password });
-  return NextResponse.json({ ok: true });
+
+  const res = NextResponse.json({ ok: true });
+
+  // Password changed → issue a fresh session without the must-change flag
+  if (new_password) {
+    addAuditLog(session.userId, session.name, 'password_changed', 'auth', session.userId, 'User changed their own password');
+    const updated = getUserById(session.userId)!;
+    const token = await createSession({
+      userId: updated.id,
+      email: updated.email,
+      name: updated.name,
+      role: updated.role,
+    });
+    res.cookies.set(setSessionCookie(token));
+  }
+
+  return res;
 }

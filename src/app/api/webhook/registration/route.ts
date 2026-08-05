@@ -3,8 +3,9 @@ import {
   createStudent, upsertMedicalInfo, createContact, getAllGroups, addAuditLog,
 } from '@/lib/db';
 
-// Secure this endpoint with a secret token stored in env
-const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || 'change-this-secret';
+// Secure this endpoint with a secret token stored in env.
+// No fallback: without a configured secret the endpoint stays closed.
+const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || null;
 
 // Map Flocknote grade labels → our grade values and RE sub-group names
 const GRADE_MAP: Record<string, { grade: string; groupName: string }> = {
@@ -45,6 +46,9 @@ function splitName(full: string): { first: string; last: string } {
 }
 
 export async function POST(req: NextRequest) {
+  if (!WEBHOOK_SECRET) {
+    return NextResponse.json({ error: 'Webhook is not configured (WEBHOOK_SECRET unset)' }, { status: 503 });
+  }
   // Verify secret — accept as query param OR Authorization header
   const url = new URL(req.url);
   const querySecret = url.searchParams.get('key');
