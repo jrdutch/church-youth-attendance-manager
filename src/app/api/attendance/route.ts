@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionFromRequest } from '@/lib/auth';
-import { getAttendanceByDate, getAttendanceStats, getStudentAttendance, getUserGroupAccess, getAttendanceTrend } from '@/lib/db';
+import { getAttendanceByDate, getAttendanceByEvent, getAttendanceStats, getStudentAttendance, getUserGroupAccess, getAttendanceTrend } from '@/lib/db';
 import { format } from 'date-fns';
 
 export async function GET(req: NextRequest) {
@@ -13,10 +13,15 @@ export async function GET(req: NextRequest) {
   const trendMode = searchParams.get('trend') === '1';
   const groupId = searchParams.get('group_id') ? Number(searchParams.get('group_id')) : undefined;
   const studentId = searchParams.get('student_id') ? Number(searchParams.get('student_id')) : undefined;
+  const eventId = searchParams.get('event_id') ? Number(searchParams.get('event_id')) : undefined;
   const limit = searchParams.get('limit') ? Number(searchParams.get('limit')) : undefined;
 
   if (studentId) {
     return NextResponse.json(getStudentAttendance(studentId, limit));
+  }
+
+  if (eventId) {
+    return NextResponse.json(getAttendanceByEvent(eventId));
   }
 
   if (trendMode) {

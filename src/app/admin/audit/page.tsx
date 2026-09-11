@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import { ScrollText, RefreshCw } from 'lucide-react';
 
 interface AuditEntry {
@@ -58,22 +59,21 @@ export default function AuditLogPage() {
   return (
     <AppShell>
       <div className="space-y-6 max-w-5xl">
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div>
-            <h1 className="text-2xl font-medium text-gray-900 flex items-center gap-2">
-              <ScrollText size={24} className="text-primary-500" /> Audit Log
-            </h1>
-            <p className="text-sm text-gray-500 mt-0.5">All system actions, newest first</p>
-          </div>
+        <PageHeader
+          icon={<ScrollText size={22} className="text-gold-400" />}
+          title="Audit Log"
+          subtitle="All system actions, newest first"
+          actions={
           <button
             onClick={loadLogs}
             disabled={loading}
-            className="btn-outlined flex items-center gap-2 text-sm px-4 py-2"
+            className="btn-on-navy-outline flex items-center gap-2 text-sm"
           >
             <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
             Refresh
           </button>
-        </div>
+          }
+        />
 
         <div className="card overflow-hidden">
           <div className="px-5 py-3 border-b border-outline-variant/40">

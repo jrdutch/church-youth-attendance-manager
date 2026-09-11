@@ -1,7 +1,7 @@
 {
-  "name": "Youth Attendance",
-  "short_name": "Youth Att.",
-  "description": "Attendance management for youth ministries",
+  "name": "Faith Formation Hub",
+  "short_name": "Faith Hub",
+  "description": "Faith formation attendance and student management",
   "start_url": "/dashboard",
   "display": "standalone",
   "background_color": "#1e3a8a",

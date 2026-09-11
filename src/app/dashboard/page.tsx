@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import Badge from '@/components/Badge';
 import Avatar from '@/components/Avatar';
 import { StatCardsSkeleton, PanelsSkeleton, ListSkeleton } from '@/components/Skeleton';
@@ -185,12 +186,7 @@ export default function DashboardPage() {
       <div className="space-y-6">
 
         {/* Page header */}
-        <div>
-          <h1 className="text-2xl font-medium text-gray-900">Dashboard</h1>
-          <p className="text-sm text-gray-500 mt-0.5">
-            {format(new Date(), 'EEEE, MMMM d, yyyy')}
-          </p>
-        </div>
+        <PageHeader title="Dashboard" subtitle={format(new Date(), 'EEEE, MMMM d, yyyy')} />
 
         {loading ? (
           <div className="space-y-6">

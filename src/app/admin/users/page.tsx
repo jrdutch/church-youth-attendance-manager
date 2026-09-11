@@ -2,20 +2,64 @@
 
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import Modal from '@/components/Modal';
 import { toast, confirmDialog } from '@/components/Toast';
 import {
   UserPlus, Edit, Trash2, Shield, CheckSquare, Square,
-  Ban, CheckCircle, KeyRound, ChevronDown, ChevronRight
+  Ban, CheckCircle, KeyRound, ChevronDown, ChevronRight, MailPlus
 } from 'lucide-react';
+import { ASSIGNABLE_ROLES, ROLE_LABELS, ROLE_DESCRIPTIONS, ROLE_BADGE, roleLabel } from '@/lib/roles';
+import type { Role } from '@/lib/roles';
 
 interface User {
   id: number;
   name: string;
   email: string;
-  role: 'admin' | 'staff';
+  role: Role;
   is_active: number;
   created_at: string;
+  last_login_at?: string | null;
+  last_seen_at?: string | null;
+}
+
+/** SQLite stores UTC as 'YYYY-MM-DD HH:MM:SS' with no zone marker. */
+function parseUtc(s: string) {
+  return new Date(s.replace(' ', 'T') + 'Z');
+}
+
+function timeAgo(s: string) {
+  const d = parseUtc(s);
+  const mins = Math.floor((Date.now() - d.getTime()) / 60000);
+  if (mins < 2) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} hr${hrs !== 1 ? 's' : ''} ago`;
+  const days = Math.floor(hrs / 24);
+  if (days === 1) return 'yesterday';
+  if (days < 7) return `${days} days ago`;
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: days > 300 ? 'numeric' : undefined });
+}
+
+function LastActivity({ u }: { u: User }) {
+  if (!u.last_login_at && !u.last_seen_at) {
+    return <p className="text-xs text-gray-400 mt-0.5">No sign-in recorded yet</p>;
+  }
+  const seen = u.last_seen_at || u.last_login_at!;
+  const stale = Date.now() - parseUtc(seen).getTime() > 30 * 24 * 60 * 60 * 1000;
+  const full = (s: string) => parseUtc(s).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  return (
+    <p
+      className={`text-xs mt-0.5 ${stale ? 'text-amber-600' : 'text-gray-500'}`}
+      title={[
+        u.last_login_at && `Last signed in: ${full(u.last_login_at)}`,
+        u.last_seen_at && `Last active: ${full(u.last_seen_at)}`,
+      ].filter(Boolean).join('\n')}
+    >
+      Last active {timeAgo(seen)}
+      {u.last_login_at && u.last_login_at !== seen && ` · signed in ${timeAgo(u.last_login_at)}`}
+    </p>
+  );
 }
 
 interface Group {
@@ -51,8 +95,10 @@ export default function AdminUsersPage() {
   const [expandedParents, setExpandedParents] = useState<Set<number>>(new Set());
   const [saving, setSaving] = useState(false);
 
-  const [addForm, setAddForm] = useState({ name: '', email: '', password: '', role: 'staff' });
-  const [editForm, setEditForm] = useState({ name: '', email: '', role: 'staff', is_active: 1 });
+  const [addForm, setAddForm] = useState({ name: '', email: '', password: '', role: 'catechist', sendWelcome: true });
+  const [addGroupIds, setAddGroupIds] = useState<number[]>([]);
+  const [resendingId, setResendingId] = useState<number | null>(null);
+  const [editForm, setEditForm] = useState({ name: '', email: '', role: 'catechist', is_active: 1 });
   const [resetPwForm, setResetPwForm] = useState({ password: '', confirm: '' });
   const [resetPwError, setResetPwError] = useState('');
   const [error, setError] = useState('');
@@ -79,18 +125,42 @@ export default function AdminUsersPage() {
     const res = await fetch('/api/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(addForm),
+      body: JSON.stringify({ ...addForm, groupIds: addGroupIds }),
     });
     const data = await res.json();
     if (!res.ok) { setError(data.error); setSaving(false); return; }
     setUsers(prev => [...prev, {
       id: data.id, name: addForm.name, email: addForm.email,
-      role: addForm.role as 'admin' | 'staff', is_active: 1,
+      role: addForm.role as Role, is_active: 1,
       created_at: new Date().toISOString(),
     }]);
+    if (data.warning) toast.error(data.warning);
+    else if (data.welcomeSent) toast.success(`Welcome email sent to ${addForm.email}`);
     setShowAddModal(false);
-    setAddForm({ name: '', email: '', password: '', role: 'staff' });
+    setAddForm({ name: '', email: '', password: '', role: 'catechist', sendWelcome: true });
+    setAddGroupIds([]);
     setSaving(false);
+  }
+
+  /** Issues a fresh setup link — the previous one stops working. */
+  async function resendWelcome(u: User) {
+    const ok = await confirmDialog({
+      title: 'Resend welcome email?',
+      message: `${u.name} will get a new email at ${u.email} with a fresh link to set their password. Any earlier link stops working.`,
+      confirmLabel: 'Send it',
+    });
+    if (!ok) return;
+    setResendingId(u.id);
+    try {
+      const res = await fetch(`/api/users/${u.id}/welcome`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      toast.success(`Welcome email sent to ${u.email}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not send');
+    } finally {
+      setResendingId(null);
+    }
   }
 
   // ── Edit user (name, email, role only) ───────────────────────
@@ -106,7 +176,7 @@ export default function AdminUsersPage() {
     if (res.ok) {
       setUsers(prev => prev.map(u => u.id === editUser.id ? {
         ...u, name: editForm.name, email: editForm.email,
-        role: editForm.role as 'admin' | 'staff',
+        role: editForm.role as Role,
       } : u));
       setEditUser(null);
       toast.success('User updated');
@@ -253,12 +323,14 @@ export default function AdminUsersPage() {
   return (
     <AppShell>
       <div className="space-y-5 max-w-4xl">
-        <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-medium text-gray-900">User Management</h1>
-          <button onClick={() => setShowAddModal(true)} className="btn-filled">
-            <UserPlus size={16} /> Add User
-          </button>
-        </div>
+        <PageHeader
+          title="User Management"
+          actions={
+            <button onClick={() => setShowAddModal(true)} className="btn-on-navy">
+              <UserPlus size={16} /> Add User
+            </button>
+          }
+        />
 
         {loading ? (
           <div className="flex justify-center py-12">
@@ -275,18 +347,27 @@ export default function AdminUsersPage() {
                   <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-medium text-gray-900">{u.name}</p>
                     <span className={`text-xs px-2.5 py-0.5 rounded-full font-medium ${
-                      u.role === 'admin' ? 'bg-purple-100 text-purple-700' : 'bg-surface-container text-gray-600'
-                    }`}>{u.role}</span>
+                      ROLE_BADGE[u.role] || 'bg-surface-container text-gray-600'
+                    }`}>{roleLabel(u.role)}</span>
                     {!u.is_active && (
                       <span className="text-xs px-2.5 py-0.5 rounded-full bg-red-100 text-red-600 font-medium">Blocked</span>
                     )}
                   </div>
                   <p className="text-sm text-gray-400 truncate">{u.email}</p>
+                  <LastActivity u={u} />
                 </div>
                 <div className="flex items-center gap-0.5 flex-shrink-0">
                   {u.role !== 'admin' && (
                     <button onClick={() => openPerms(u)} title="Manage Permissions" className="btn-icon text-primary-500 w-9 h-9">
                       <Shield size={16} />
+                    </button>
+                  )}
+                  {u.is_active === 1 && (
+                    <button onClick={() => resendWelcome(u)} disabled={resendingId === u.id}
+                      title="Resend welcome email" className="btn-icon text-primary-500 w-9 h-9 disabled:opacity-40">
+                      {resendingId === u.id
+                        ? <div className="w-4 h-4 border-2 border-primary-500 border-t-transparent rounded-full animate-spin" />
+                        : <MailPlus size={16} />}
                     </button>
                   )}
                   <button onClick={() => { setResetPwUser(u); setResetPwForm({ password: '', confirm: '' }); setResetPwError(''); }}
@@ -317,14 +398,88 @@ export default function AdminUsersPage() {
           <form onSubmit={addUser} className="space-y-4">
             <FormField label="Full Name" value={addForm.name} onChange={v => setAddForm(p => ({ ...p, name: v }))} required />
             <FormField label="Email Address" type="email" value={addForm.email} onChange={v => setAddForm(p => ({ ...p, email: v }))} required />
-            <FormField label="Password" type="password" value={addForm.password} onChange={v => setAddForm(p => ({ ...p, password: v }))} required />
+            <label className="flex items-start gap-3 rounded-2xl border-2 border-gray-200 px-4 py-3 cursor-pointer hover:bg-gray-50">
+              <input
+                type="checkbox" checked={addForm.sendWelcome}
+                onChange={e => setAddForm(p => ({ ...p, sendWelcome: e.target.checked, password: '' }))}
+                className="mt-0.5 w-4 h-4 accent-primary-500"
+              />
+              <span className="text-sm">
+                <span className="font-medium text-gray-900">Email them a welcome with a link to set their password</span>
+                <span className="block text-gray-500 mt-0.5">
+                  They choose their own password, so you never have to make one up or pass it
+                  along. The email also links to the guide. The link expires in 7 days.
+                </span>
+              </span>
+            </label>
+
+            {!addForm.sendWelcome && (
+              <FormField
+                label="Temporary Password" type="password" value={addForm.password}
+                onChange={v => setAddForm(p => ({ ...p, password: v }))} required
+              />
+            )}
+
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1.5">Role</label>
               <select value={addForm.role} onChange={e => setAddForm(p => ({ ...p, role: e.target.value }))} className="field-outlined bg-white cursor-pointer">
-                <option value="staff">Staff</option>
-                <option value="admin">Admin</option>
+                {ASSIGNABLE_ROLES.map(r => (
+                  <option key={r} value={r}>{ROLE_LABELS[r]}</option>
+                ))}
               </select>
+              <p className="text-xs text-gray-400 mt-1">{ROLE_DESCRIPTIONS[addForm.role as Role]}</p>
             </div>
+
+            {addForm.role === 'admin' ? (
+              <p className="text-sm text-gray-500 bg-surface-container rounded-2xl px-4 py-3">
+                Administrators see every class and group, so there&apos;s nothing to choose here.
+              </p>
+            ) : (
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                  Classes &amp; groups <span className="text-red-500">*</span>
+                </label>
+                <p className="text-xs text-gray-500 mb-2">
+                  They&apos;ll only see students in what you tick here. At least one is required —
+                  without it they can sign in but won&apos;t see anybody.
+                </p>
+                <div className="border-2 border-gray-200 rounded-2xl divide-y divide-gray-100 max-h-60 overflow-y-auto">
+                  {groups.filter(g => !g.parent_id).map(parent => {
+                    const children = groups.filter(g => g.parent_id === parent.id);
+                    const pickable = children.length ? children : [parent];
+                    return (
+                      <div key={parent.id} className="p-2">
+                        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide px-2 py-1">
+                          {parent.name}
+                        </p>
+                        {pickable.map(g => {
+                          const checked = addGroupIds.includes(g.id);
+                          return (
+                            <label key={g.id}
+                              className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-gray-50">
+                              <input
+                                type="checkbox" checked={checked}
+                                onChange={e => setAddGroupIds(prev =>
+                                  e.target.checked ? [...prev, g.id] : prev.filter(id => id !== g.id))}
+                                className="w-4 h-4 accent-primary-500"
+                              />
+                              <span className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                                style={{ background: g.color }} />
+                              <span className="text-sm text-gray-800">{g.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="text-xs text-gray-400 mt-1.5">
+                  They&apos;ll be able to take attendance and see family contacts. Medical notes and
+                  editing students stay off — turn those on afterwards with the shield icon.
+                </p>
+              </div>
+            )}
+
             {error && <p className="text-sm text-red-600 bg-red-50 border-2 border-red-200 px-4 py-3 rounded-2xl">{error}</p>}
             <div className="flex gap-3 pt-2">
               <button type="button" onClick={() => setShowAddModal(false)} className="btn-outlined flex-1">Cancel</button>
@@ -345,9 +500,11 @@ export default function AdminUsersPage() {
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1.5">Role</label>
               <select value={editForm.role} onChange={e => setEditForm(p => ({ ...p, role: e.target.value }))} className="field-outlined bg-white cursor-pointer">
-                <option value="staff">Staff</option>
-                <option value="admin">Admin</option>
+                {ASSIGNABLE_ROLES.map(r => (
+                  <option key={r} value={r}>{ROLE_LABELS[r]}</option>
+                ))}
               </select>
+              <p className="text-xs text-gray-400 mt-1">{ROLE_DESCRIPTIONS[editForm.role as Role]}</p>
             </div>
             <div className="flex gap-3 pt-2">
               <button type="button" onClick={() => setEditUser(null)} className="btn-outlined flex-1">Cancel</button>

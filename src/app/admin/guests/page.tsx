@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import { UserPlus, Phone, RefreshCw, CheckCircle, Star } from 'lucide-react';
 import Link from 'next/link';
 
@@ -43,17 +44,15 @@ export default function AdminGuestsPage() {
       <div className="space-y-5 max-w-3xl">
 
         {/* Header */}
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-medium text-gray-900">Guest Check-Ins</h1>
-            <p className="text-sm text-gray-500 mt-0.5">
-              Guests auto-enroll as new students after {3} visits
-            </p>
-          </div>
-          <button onClick={load} className="btn-icon text-gray-400 hover:text-primary-600" title="Refresh">
-            <RefreshCw size={18} />
-          </button>
-        </div>
+        <PageHeader
+          title="Guest Check-Ins"
+          subtitle={`Guests auto-enroll as new students after ${3} visits`}
+          actions={
+            <button onClick={load} className="p-2 rounded-lg text-white/70 hover:text-white hover:bg-white/10 transition-colors" title="Refresh">
+              <RefreshCw size={18} />
+            </button>
+          }
+        />
 
         {/* Summary chips */}
         <div className="flex gap-3 flex-wrap">

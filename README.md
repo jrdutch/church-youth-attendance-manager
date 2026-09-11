@@ -1,4 +1,4 @@
-# Youth Attendance Manager
+# Faith Formation Hub
 
 A free, self-hosted attendance and student management app for parish youth ministries and religious education programs. Built for volunteer catechists and coordinators — not tech people.
 

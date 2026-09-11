@@ -3,12 +3,13 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Navbar from './Navbar';
+import type { Role } from '@/lib/roles';
 
 interface Session {
   userId: number;
   name: string;
   email: string;
-  role: 'admin' | 'staff';
+  role: Role;
 }
 
 interface AppShellProps {

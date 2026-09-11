@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import Link from 'next/link';
 import { Church, ArrowLeft, Printer } from 'lucide-react';
 import { ListSkeleton } from '@/components/Skeleton';
@@ -44,22 +45,19 @@ export default function SacramentPrepPage() {
   return (
     <AppShell>
       <div className="space-y-5 max-w-4xl">
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div>
-            <Link href="/reports" className="flex items-center gap-1.5 text-sm text-gray-400 hover:text-gray-600 mb-1">
-              <ArrowLeft size={14} /> Reports
-            </Link>
-            <h1 className="text-2xl font-medium text-gray-900 flex items-center gap-2">
-              <Church size={24} className="text-primary-500" /> Sacrament Preparation
-            </h1>
-            <p className="text-sm text-gray-500 mt-0.5">
-              Students who may still need a sacrament typical for their grade
-            </p>
-          </div>
-          <button onClick={() => window.print()} className="btn-outlined text-sm print:hidden">
-            <Printer size={15} /> Print
-          </button>
-        </div>
+        <Link href="/reports" className="flex items-center gap-1.5 text-sm text-gray-400 hover:text-gray-600 print:hidden">
+          <ArrowLeft size={14} /> Reports
+        </Link>
+        <PageHeader
+          icon={<Church size={22} className="text-gold-400" />}
+          title="Sacrament Preparation"
+          subtitle="Students who may still need a sacrament typical for their grade"
+          actions={
+            <button onClick={() => window.print()} className="btn-on-navy-outline text-sm print:hidden">
+              <Printer size={15} /> Print
+            </button>
+          }
+        />
 
         {/* Guideline note */}
         <div className="card p-4 text-xs text-gray-500 print:hidden">

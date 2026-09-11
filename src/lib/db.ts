@@ -1,6 +1,9 @@
 import Database from 'better-sqlite3';
 import path from 'path';
+import { randomBytes } from 'crypto';
 import bcrypt from 'bcryptjs';
+import type { Role } from './roles';
+import { gradeGroupName } from './gradeGroup';
 
 const DB_PATH = process.env.DATABASE_PATH
   ? path.resolve(process.cwd(), process.env.DATABASE_PATH)
@@ -36,6 +39,34 @@ function initSchema(db: Database.Database) {
   try { db.exec('ALTER TABLE attendance ADD COLUMN picked_up_by TEXT'); } catch {}
   try { db.exec('ALTER TABLE students ADD COLUMN sacrament_prep TEXT'); } catch {}
   try { db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0'); } catch {}
+  try { db.exec('ALTER TABLE students ADD COLUMN flocknote_id TEXT'); } catch {}
+  try { db.exec('ALTER TABLE families ADD COLUMN household_id TEXT'); } catch {}
+  try { db.exec('ALTER TABLE students ADD COLUMN family_last_name TEXT'); } catch {}
+  try { db.exec('ALTER TABLE students ADD COLUMN re_last_year TEXT'); } catch {}
+  try { db.exec('ALTER TABLE students ADD COLUMN custody TEXT'); } catch {}
+  try { db.exec('ALTER TABLE students ADD COLUMN limited_release INTEGER NOT NULL DEFAULT 0'); } catch {}
+  try { db.exec('ALTER TABLE students ADD COLUMN safe_env_training INTEGER NOT NULL DEFAULT 0'); } catch {}
+  try { db.exec('ALTER TABLE attendance ADD COLUMN event_id INTEGER'); } catch {}
+  try { db.exec('ALTER TABLE users ADD COLUMN kiosk_pin_hash TEXT'); } catch {}
+  // Opt-out for the weekly catechist / core team summary email. On by default.
+  try { db.exec('ALTER TABLE users ADD COLUMN weekly_email INTEGER NOT NULL DEFAULT 1'); } catch {}
+  // last_login_at: last successful password sign-in. last_seen_at: last time
+  // they used the app at all (sessions last 12h, so this catches in-between use).
+  try { db.exec('ALTER TABLE users ADD COLUMN last_login_at TEXT'); } catch {}
+  try { db.exec('ALTER TABLE users ADD COLUMN last_seen_at TEXT'); } catch {}
+
+  // One-time links that let a new user choose their own password, so an admin
+  // never has to invent one and send it around.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS user_setup_tokens (
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -185,15 +216,142 @@ function initSchema(db: Database.Database) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      ministry TEXT NOT NULL,           -- 'religious_education' | 'youth_group'
+      type TEXT NOT NULL,               -- 'class' | 'retreat' | 'conference' | 'service' | 'play'
+      date TEXT NOT NULL,               -- YYYY-MM-DD
+      location TEXT,
+      description TEXT,
+      recurrence TEXT NOT NULL DEFAULT 'none',  -- none|daily|weekdays|weekly|monthly
+      recurrence_group TEXT,            -- shared id across generated occurrences
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    /* Ministry Moments — meaningful conversations, decisions, milestones. */
+    CREATE TABLE IF NOT EXISTS ministry_moments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      occurred_on TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT 'conversation',
+      body TEXT NOT NULL,
+      created_by INTEGER REFERENCES users(id),
+      created_by_name TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    /* Checklists — track anything across a roster (forms returned, fees paid…). */
+    CREATE TABLE IF NOT EXISTS checklists (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      description TEXT,
+      group_id INTEGER REFERENCES groups(id),
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS checklist_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      checklist_id INTEGER NOT NULL REFERENCES checklists(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      done INTEGER NOT NULL DEFAULT 0,
+      note TEXT,
+      done_at TEXT,
+      done_by INTEGER REFERENCES users(id),
+      UNIQUE(checklist_id, student_id)
+    );
+
+    /* Path of Discipleship — Five Thresholds of Conversion (Weddell).
+       SENSITIVE: a pastoral care aid, never a label. Admin/DRE access only. */
+    CREATE TABLE IF NOT EXISTS threshold_assessments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      threshold INTEGER NOT NULL,
+      next_step TEXT,
+      notes TEXT,
+      ministry_connection TEXT,
+      assessed_on TEXT NOT NULL,
+      assessed_by INTEGER REFERENCES users(id),
+      assessed_by_name TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    /* Catechists, Core Team, aides and approved substitutes. Deliberately
+       separate from the users table — most classroom leaders never log in,
+       and safe-environment clearance is a staffing concern, not a login one. */
+    CREATE TABLE IF NOT EXISTS leaders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'catechist',
+      group_id INTEGER REFERENCES groups(id),
+      is_approved_sub INTEGER NOT NULL DEFAULT 0,
+      safe_env_current INTEGER NOT NULL DEFAULT 0,
+      phone TEXT,
+      email TEXT,
+      notes TEXT,
+      user_id INTEGER REFERENCES users(id),
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS leader_attendance (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      leader_id INTEGER NOT NULL REFERENCES leaders(id) ON DELETE CASCADE,
+      event_id INTEGER REFERENCES events(id),
+      date TEXT NOT NULL,
+      check_in_time TEXT,
+      check_out_time TEXT,
+      is_sub INTEGER NOT NULL DEFAULT 0,
+      covering_group_id INTEGER REFERENCES groups(id),
+      covering_leader_id INTEGER REFERENCES leaders(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(leader_id, event_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_leader_att_event ON leader_attendance(event_id);
     CREATE INDEX IF NOT EXISTS idx_attendance_date ON attendance(date);
     CREATE INDEX IF NOT EXISTS idx_attendance_student ON attendance(student_id);
+    CREATE INDEX IF NOT EXISTS idx_attendance_event ON attendance(event_id);
+    CREATE INDEX IF NOT EXISTS idx_moments_student ON ministry_moments(student_id);
+    CREATE INDEX IF NOT EXISTS idx_checklist_items_list ON checklist_items(checklist_id);
+    CREATE INDEX IF NOT EXISTS idx_threshold_student ON threshold_assessments(student_id);
+    CREATE INDEX IF NOT EXISTS idx_events_date ON events(date);
+    CREATE INDEX IF NOT EXISTS idx_events_group ON events(recurrence_group);
     CREATE INDEX IF NOT EXISTS idx_students_group ON students(group_id);
     CREATE INDEX IF NOT EXISTS idx_contacts_student ON contacts(student_id);
     CREATE INDEX IF NOT EXISTS idx_service_logs_student ON service_logs(student_id);
     CREATE INDEX IF NOT EXISTS idx_service_logs_date ON service_logs(date);
   `);
 
+  backfillEvents(db);
   seedDefaults(db);
+}
+
+/**
+ * One-time migration to the event-based model: any legacy attendance rows that
+ * predate events (event_id IS NULL) are grouped by date and attached to a
+ * generated "Religious Education Class" event so history is preserved.
+ */
+function backfillEvents(db: Database.Database) {
+  const orphanDates = db.prepare(
+    'SELECT DISTINCT date FROM attendance WHERE event_id IS NULL AND date IS NOT NULL ORDER BY date'
+  ).all() as { date: string }[];
+  if (orphanDates.length === 0) return;
+  const insEvent = db.prepare(
+    `INSERT INTO events (name, ministry, type, date, recurrence) VALUES (?, 'religious_education', 'class', ?, 'none')`
+  );
+  const linkRows = db.prepare('UPDATE attendance SET event_id = ? WHERE event_id IS NULL AND date = ?');
+  const tx = db.transaction(() => {
+    for (const { date } of orphanDates) {
+      const id = insEvent.run(`Religious Education Class`, date).lastInsertRowid as number;
+      linkRows.run(id, date);
+    }
+  });
+  tx();
 }
 
 function seedDefaults(db: Database.Database) {
@@ -284,7 +442,22 @@ export function getUserById(id: number) {
 }
 
 export function getAllUsers() {
-  return getDb().prepare('SELECT id, name, email, role, is_active, created_at FROM users ORDER BY name').all() as PublicUser[];
+  return getDb().prepare(
+    'SELECT id, name, email, role, is_active, created_at, last_login_at, last_seen_at FROM users ORDER BY name'
+  ).all() as PublicUser[];
+}
+
+export function recordUserLogin(userId: number) {
+  getDb().prepare("UPDATE users SET last_login_at = datetime('now'), last_seen_at = datetime('now') WHERE id = ?")
+    .run(userId);
+}
+
+/** Throttled to one write per 5 minutes per user — this runs on every page load. */
+export function recordUserSeen(userId: number) {
+  getDb().prepare(`
+    UPDATE users SET last_seen_at = datetime('now')
+    WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < datetime('now', '-5 minutes'))
+  `).run(userId);
 }
 
 export function createUser(name: string, email: string, password: string, role: string) {
@@ -294,6 +467,50 @@ export function createUser(name: string, email: string, password: string, role: 
     INSERT INTO users (name, email, password_hash, role, must_change_password) VALUES (?, ?, ?, ?, 1)
   `).run(name, email, hash, role);
   return result.lastInsertRowid as number;
+}
+
+// ── Password setup links ────────────────────────────────────────────
+// A new user gets a one-time link instead of a password over email. Old
+// tokens for the same person are dropped so only the newest link works.
+
+const SETUP_TOKEN_DAYS = 7;
+
+export function createSetupToken(userId: number): { token: string; expiresAt: string } {
+  const db = getDb();
+  const token = randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + SETUP_TOKEN_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  db.prepare('DELETE FROM user_setup_tokens WHERE user_id = ?').run(userId);
+  db.prepare('INSERT INTO user_setup_tokens (token, user_id, expires_at) VALUES (?, ?, ?)')
+    .run(token, userId, expiresAt);
+  return { token, expiresAt };
+}
+
+export interface SetupTokenInfo { userId: number; name: string; email: string; }
+
+/** Returns the user a live token belongs to, or null if unknown/used/expired. */
+export function getSetupToken(token: string): SetupTokenInfo | null {
+  const row = getDb().prepare(`
+    SELECT t.user_id as userId, u.name, u.email
+    FROM user_setup_tokens t JOIN users u ON u.id = t.user_id
+    WHERE t.token = ? AND t.used_at IS NULL AND t.expires_at > datetime('now')
+      AND u.is_active = 1
+  `).get(token) as SetupTokenInfo | undefined;
+  return row || null;
+}
+
+/** Sets the password and burns the token. Returns false if it was no longer valid. */
+export function consumeSetupToken(token: string, password: string): boolean {
+  const db = getDb();
+  const info = getSetupToken(token);
+  if (!info) return false;
+  const hash = bcrypt.hashSync(password, 10);
+  const tx = db.transaction(() => {
+    db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?')
+      .run(hash, info.userId);
+    db.prepare("UPDATE user_setup_tokens SET used_at = datetime('now') WHERE token = ?").run(token);
+  });
+  tx();
+  return true;
 }
 
 export function updateUser(id: number, data: Partial<{ name: string; email: string; role: string; is_active: number; password_hash: string; must_change_password: number }>) {
@@ -399,9 +616,185 @@ export function deleteGroup(id: number) {
   getDb().prepare('DELETE FROM groups WHERE id = ?').run(id);
 }
 
+// ─── Leaders (catechists, Core Team, aides, subs) ──────────────
+export const LEADER_ROLES = ['catechist', 'core_team', 'aide'] as const;
+
+export interface Leader {
+  id: number; name: string; role: string; group_id?: number;
+  is_approved_sub: number; safe_env_current: number;
+  phone?: string; email?: string; notes?: string;
+  user_id?: number; is_active: number; created_at: string;
+  group_name?: string; group_color?: string;
+}
+
+export function getLeaders(opts: { approvedSubsOnly?: boolean } = {}): Leader[] {
+  const where = ['l.is_active = 1'];
+  if (opts.approvedSubsOnly) where.push('l.is_approved_sub = 1');
+  return getDb().prepare(`
+    SELECT l.*, g.name AS group_name, g.color AS group_color
+    FROM leaders l LEFT JOIN groups g ON g.id = l.group_id
+    WHERE ${where.join(' AND ')}
+    ORDER BY g.name IS NULL, g.name, l.name
+  `).all() as Leader[];
+}
+
+export function getLeaderById(id: number): Leader | undefined {
+  return getDb().prepare('SELECT * FROM leaders WHERE id = ?').get(id) as Leader | undefined;
+}
+
+export function createLeader(data: {
+  name: string; role?: string; group_id?: number | null;
+  is_approved_sub?: number; safe_env_current?: number;
+  phone?: string; email?: string; notes?: string;
+}) {
+  const r = getDb().prepare(`
+    INSERT INTO leaders (name, role, group_id, is_approved_sub, safe_env_current, phone, email, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    data.name.trim(),
+    LEADER_ROLES.includes((data.role || '') as typeof LEADER_ROLES[number]) ? data.role : 'catechist',
+    data.group_id || null, data.is_approved_sub ?? 0, data.safe_env_current ?? 0,
+    data.phone?.trim() || null, data.email?.trim() || null, data.notes?.trim() || null
+  );
+  return r.lastInsertRowid as number;
+}
+
+export function updateLeader(id: number, data: Partial<{
+  name: string; role: string; group_id: number | null;
+  is_approved_sub: number; safe_env_current: number;
+  phone: string; email: string; notes: string; is_active: number;
+}>) {
+  const allowed = ['name', 'role', 'group_id', 'is_approved_sub', 'safe_env_current', 'phone', 'email', 'notes', 'is_active'];
+  const keys = Object.keys(data).filter(k => allowed.includes(k));
+  if (!keys.length) return;
+  getDb().prepare(`UPDATE leaders SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE id = ?`)
+    .run(...keys.map(k => (data as Record<string, unknown>)[k]), id);
+}
+
+export function deleteLeader(id: number) {
+  getDb().prepare('UPDATE leaders SET is_active = 0 WHERE id = ?').run(id);
+}
+
+/** Check a leader into an event, optionally as a substitute covering a class. */
+export function checkInLeader(opts: {
+  leaderId: number; eventId: number; isSub?: boolean;
+  coveringGroupId?: number | null; coveringLeaderId?: number | null;
+}) {
+  const ev = getDb().prepare('SELECT date FROM events WHERE id = ?').get(opts.eventId) as { date: string } | undefined;
+  if (!ev) throw new Error('Event not found');
+  getDb().prepare(`
+    INSERT INTO leader_attendance
+      (leader_id, event_id, date, check_in_time, is_sub, covering_group_id, covering_leader_id)
+    VALUES (?, ?, ?, datetime('now'), ?, ?, ?)
+    ON CONFLICT(leader_id, event_id) DO UPDATE SET
+      check_in_time = datetime('now'), check_out_time = NULL,
+      is_sub = excluded.is_sub,
+      covering_group_id = excluded.covering_group_id,
+      covering_leader_id = excluded.covering_leader_id
+  `).run(opts.leaderId, opts.eventId, ev.date, opts.isSub ? 1 : 0,
+    opts.coveringGroupId || null, opts.coveringLeaderId || null);
+}
+
+export function checkOutLeader(leaderId: number, eventId: number) {
+  getDb().prepare(
+    "UPDATE leader_attendance SET check_out_time = datetime('now') WHERE leader_id = ? AND event_id = ?"
+  ).run(leaderId, eventId);
+}
+
+export interface LeaderAttendanceRow {
+  id: number; leader_id: number; name: string; role: string;
+  check_in_time?: string; check_out_time?: string;
+  is_sub: number; covering_group_id?: number;
+  group_name?: string; covering_group_name?: string; covering_leader_name?: string;
+}
+
+export function getLeaderAttendanceByEvent(eventId: number): LeaderAttendanceRow[] {
+  return getDb().prepare(`
+    SELECT a.id, a.leader_id, l.name, l.role, a.check_in_time, a.check_out_time,
+           a.is_sub, a.covering_group_id,
+           g.name AS group_name, cg.name AS covering_group_name,
+           cl.name AS covering_leader_name
+    FROM leader_attendance a
+    JOIN leaders l ON l.id = a.leader_id
+    LEFT JOIN groups g ON g.id = l.group_id
+    LEFT JOIN groups cg ON cg.id = a.covering_group_id
+    LEFT JOIN leaders cl ON cl.id = a.covering_leader_id
+    WHERE a.event_id = ?
+    ORDER BY a.check_in_time
+  `).all(eventId) as LeaderAttendanceRow[];
+}
+
+/**
+ * Adults present vs students present, per class — the two-adult rule made
+ * visible. `covering_group_id` means a sub counts toward the class they
+ * are actually covering, not their home class.
+ */
+export function getRatioByGroup(eventId: number) {
+  return getDb().prepare(`
+    SELECT g.id AS group_id, g.name AS group_name, g.color AS group_color,
+      (SELECT COUNT(*) FROM attendance a JOIN students s ON s.id = a.student_id
+        WHERE a.event_id = ? AND a.check_in_time IS NOT NULL AND a.check_out_time IS NULL
+          AND s.group_id = g.id) AS students,
+      (SELECT COUNT(*) FROM leader_attendance la JOIN leaders l ON l.id = la.leader_id
+        WHERE la.event_id = ? AND la.check_in_time IS NOT NULL AND la.check_out_time IS NULL
+          AND COALESCE(la.covering_group_id, l.group_id) = g.id) AS adults
+    FROM groups g
+    WHERE g.is_active = 1
+    ORDER BY g.name
+  `).all(eventId, eventId) as {
+    group_id: number; group_name: string; group_color?: string;
+    students: number; adults: number;
+  }[];
+}
+
+// ─── Kiosk exit PIN ────────────────────────────────────────────
+// Each leader may set their own PIN. The kiosk runs without a session, so
+// exiting is verified against every active user's PIN.
+
+export function setKioskPin(userId: number, pin: string | null) {
+  const hash = pin ? bcrypt.hashSync(pin, 10) : null;
+  getDb().prepare('UPDATE users SET kiosk_pin_hash = ? WHERE id = ?').run(hash, userId);
+}
+
+export function hasKioskPin(userId: number): boolean {
+  const row = getDb().prepare('SELECT kiosk_pin_hash FROM users WHERE id = ?')
+    .get(userId) as { kiosk_pin_hash?: string } | undefined;
+  return !!row?.kiosk_pin_hash;
+}
+
+/** Does this PIN belong to any active user? Returns that user, or null. */
+export function verifyKioskPin(pin: string): { id: number; name: string } | null {
+  const rows = getDb().prepare(
+    'SELECT id, name, kiosk_pin_hash FROM users WHERE is_active = 1 AND kiosk_pin_hash IS NOT NULL'
+  ).all() as { id: number; name: string; kiosk_pin_hash: string }[];
+  for (const u of rows) {
+    if (bcrypt.compareSync(pin, u.kiosk_pin_hash)) return { id: u.id, name: u.name };
+  }
+  return null;
+}
+
+/** How many leaders have a PIN — the kiosk needs at least one to allow exit. */
+export function kioskPinCount(): number {
+  return (getDb().prepare(
+    'SELECT COUNT(*) c FROM users WHERE is_active = 1 AND kiosk_pin_hash IS NOT NULL'
+  ).get() as { c: number }).c;
+}
+
+/** The ministry group a grade maps to (by name), e.g. '7'/'8' → "7th & 8th Grades". */
+export function groupIdForGrade(grade?: string | null): number | undefined {
+  const name = gradeGroupName(grade);
+  if (!name) return undefined;
+  const g = getDb().prepare('SELECT id FROM groups WHERE lower(name) = lower(?) LIMIT 1').get(name) as { id: number } | undefined;
+  return g?.id;
+}
+
 // ─── Student queries ───────────────────────────────────────────
 export function getStudents(groupIds?: number[]) {
-  if (!groupIds || groupIds.length === 0) {
+  // An empty list means "this user has been granted no groups" — return nothing.
+  // Only `undefined` means "no filtering", which is the admin path. Collapsing
+  // the two would show every student to a user with no assignments.
+  if (groupIds && groupIds.length === 0) return [] as StudentWithGroup[];
+  if (!groupIds) {
     return getDb().prepare(`
       SELECT s.*, g.name as group_name, g.color as group_color, g.type as group_type
       FROM students s LEFT JOIN groups g ON g.id = s.group_id
@@ -415,6 +808,95 @@ export function getStudents(groupIds?: number[]) {
     WHERE s.is_active = 1 AND s.group_id IN (${placeholders})
     ORDER BY s.last_name, s.first_name
   `).all(...groupIds) as StudentWithGroup[];
+}
+
+export interface RosterContact {
+  first_name: string;
+  last_name: string;
+  relationship: string;
+  phone?: string;
+  email?: string;
+  is_primary: number;
+  can_pickup: number;
+}
+
+export interface RosterStudent {
+  id: number;
+  first_name: string;
+  last_name: string;
+  grade?: string;
+  gender?: string;
+  date_of_birth?: string;
+  photo_url?: string;
+  group_name?: string;
+  group_color?: string;
+  // student profile
+  school?: string;
+  shirt_size?: string;
+  enrolled_date?: string;
+  is_new_student?: number;
+  family_last_name?: string;
+  re_last_year?: string;
+  custody?: string;
+  limited_release?: number;
+  safe_env_training?: number;
+  sacrament_prep?: string;
+  sacraments_received?: string;
+  photo_release?: number;
+  parents_are_members?: number;
+  notes?: string;
+  // medical
+  allergies?: string;
+  food_allergies?: string;
+  conditions?: string;
+  special_needs?: string;
+  medications?: string;
+  doctor_name?: string;
+  doctor_phone?: string;
+  insurance_info?: string;
+  medical_notes?: string;
+  // contacts
+  contacts: RosterContact[];
+}
+
+/** Full profile-roster data for a group (or all): every student field + medical + all contacts. */
+export function getRosterData(groupId?: number): RosterStudent[] {
+  const where = groupId ? 'AND s.group_id = ?' : '';
+  const args = groupId ? [groupId] : [];
+  const students = getDb().prepare(`
+    SELECT s.id, s.first_name, s.last_name, s.grade, s.gender, s.date_of_birth,
+           s.photo_url, s.school, s.shirt_size, s.enrolled_date, s.is_new_student,
+           s.family_last_name, s.re_last_year, s.custody, s.limited_release, s.safe_env_training,
+           s.sacrament_prep, s.sacraments_received, s.photo_release, s.parents_are_members, s.notes,
+           g.name as group_name, g.color as group_color,
+           m.allergies, m.food_allergies, m.conditions, m.special_needs, m.medications,
+           m.doctor_name, m.doctor_phone, m.insurance_info, m.notes as medical_notes
+    FROM students s
+    LEFT JOIN groups g ON g.id = s.group_id
+    LEFT JOIN medical_info m ON m.student_id = s.id
+    WHERE s.is_active = 1 ${where}
+    ORDER BY s.last_name, s.first_name
+  `).all(...args) as RosterStudent[];
+
+  if (students.length === 0) return [];
+
+  // Attach all contacts (primary first) to each student in one query.
+  const ids = students.map(s => s.id);
+  const contacts = getDb().prepare(`
+    SELECT student_id, first_name, last_name, relationship, phone, email, is_primary, can_pickup
+    FROM contacts
+    WHERE student_id IN (${ids.map(() => '?').join(',')})
+    ORDER BY is_primary DESC, id
+  `).all(...ids) as (RosterContact & { student_id: number })[];
+
+  const byStudent = new Map<number, RosterContact[]>();
+  for (const c of contacts) {
+    const { student_id, ...rest } = c;
+    if (!byStudent.has(student_id)) byStudent.set(student_id, []);
+    byStudent.get(student_id)!.push(rest);
+  }
+  for (const s of students) s.contacts = byStudent.get(s.id) || [];
+  return students;
 }
 
 export function getStudentById(id: number) {
@@ -443,22 +925,44 @@ export function createStudent(data: {
   photo_release?: number;
   parents_are_members?: number;
   sacrament_prep?: string;
+  flocknote_id?: string;
+  family_last_name?: string;
+  re_last_year?: string;
+  custody?: string;
+  limited_release?: number;
+  safe_env_training?: number;
 }) {
+  // Grade drives the ministry group — auto-assign when none was chosen.
+  const groupId = data.group_id || groupIdForGrade(data.grade) || null;
   const result = getDb().prepare(`
     INSERT INTO students (first_name, last_name, date_of_birth, grade, group_id, photo_url, notes,
       is_new_student, enrolled_date, family_id, gender, shirt_size, school,
-      sacraments_received, photo_release, parents_are_members, sacrament_prep)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sacraments_received, photo_release, parents_are_members, sacrament_prep, flocknote_id,
+      family_last_name, re_last_year, custody, limited_release, safe_env_training)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     data.first_name, data.last_name,
     data.date_of_birth || null, data.grade || null,
-    data.group_id || null, data.photo_url || null, data.notes || null,
+    groupId, data.photo_url || null, data.notes || null,
     data.is_new_student ?? 0, data.enrolled_date || null, data.family_id || null,
     data.gender || null, data.shirt_size || null, data.school || null,
     data.sacraments_received || null, data.photo_release ?? 0, data.parents_are_members ?? 0,
-    data.sacrament_prep || null
+    data.sacrament_prep || null, data.flocknote_id || null,
+    data.family_last_name || null, data.re_last_year || null, data.custody || null,
+    data.limited_release ?? 0, data.safe_env_training ?? 0
   );
   return result.lastInsertRowid as number;
+}
+
+/** Dedup helpers for Flocknote sync. */
+export function findStudentByFlocknoteId(flocknoteId: string): { id: number } | undefined {
+  return getDb().prepare('SELECT id FROM students WHERE flocknote_id = ?').get(flocknoteId) as { id: number } | undefined;
+}
+
+export function findStudentByName(first: string, last: string): { id: number } | undefined {
+  return getDb().prepare(
+    'SELECT id FROM students WHERE LOWER(first_name) = LOWER(?) AND LOWER(last_name) = LOWER(?) AND is_active = 1'
+  ).get(first.trim(), last.trim()) as { id: number } | undefined;
 }
 
 export function updateStudent(id: number, data: Partial<{
@@ -468,13 +972,22 @@ export function updateStudent(id: number, data: Partial<{
   gender: string; shirt_size: string; school: string;
   sacraments_received: string; photo_release: number; parents_are_members: number;
   sacrament_prep: string;
+  family_last_name: string; re_last_year: string; custody: string; limited_release: number;
+  safe_env_training: number;
 }>) {
   const allowed = [
     'first_name', 'last_name', 'date_of_birth', 'grade', 'group_id', 'photo_url', 'notes',
     'is_active', 'is_new_student', 'enrolled_date', 'family_id',
     'gender', 'shirt_size', 'school', 'sacraments_received', 'photo_release', 'parents_are_members',
-    'sacrament_prep',
+    'sacrament_prep', 'family_last_name', 're_last_year', 'custody', 'limited_release',
+    'safe_env_training',
   ];
+  // When a grade is set without an explicit group in the same update, keep the
+  // ministry group in sync with the grade (7/8 → "7th & 8th Grades", etc.).
+  if ('grade' in data && !('group_id' in data)) {
+    const derived = groupIdForGrade(data.grade as string);
+    if (derived) (data as Record<string, unknown>).group_id = derived;
+  }
   const fields = Object.keys(data).filter(k => allowed.includes(k)).map(k => `${k} = ?`).join(', ');
   const values = Object.keys(data).filter(k => allowed.includes(k)).map(k => (data as Record<string, unknown>)[k]);
   if (!fields) return;
@@ -528,7 +1041,11 @@ export function deleteContact(id: number) {
 
 // ─── Attendance ────────────────────────────────────────────────
 export function getAttendanceByDate(date: string, groupIds?: number[]) {
-  if (!groupIds || groupIds.length === 0) {
+  // An empty list means "this user has been granted no groups" — return nothing.
+  // Only `undefined` means "no filtering", which is the admin path. Collapsing
+  // the two would show every student to a user with no assignments.
+  if (groupIds && groupIds.length === 0) return [];
+  if (!groupIds) {
     return getDb().prepare(`
       SELECT a.*, s.first_name, s.last_name, s.photo_url, s.group_id,
              g.name as group_name, g.color as group_color,
@@ -562,7 +1079,11 @@ export function getStudentAttendance(studentId: number, limit = 20) {
 }
 
 export function getTodayCheckedIn(date: string, groupIds?: number[]): number {
-  if (!groupIds || groupIds.length === 0) {
+  // An empty list means "this user has been granted no groups" — return nothing.
+  // Only `undefined` means "no filtering", which is the admin path. Collapsing
+  // the two would show every student to a user with no assignments.
+  if (groupIds && groupIds.length === 0) return 0;
+  if (!groupIds) {
     const row = getDb().prepare('SELECT COUNT(*) as count FROM attendance WHERE date = ? AND check_in_time IS NOT NULL').get(date) as { count: number };
     return row.count;
   }
@@ -575,27 +1096,31 @@ export function getTodayCheckedIn(date: string, groupIds?: number[]): number {
   return row.count;
 }
 
-export function checkInStudent(studentId: number, date: string, checkedInBy: number, notes?: string) {
+/** Check a student into a specific event. The event's date is copied onto the
+ * attendance row so all date-based reporting keeps working. Keyed by
+ * (student_id, event_id) so a student can attend multiple events on one day. */
+export function checkInStudent(studentId: number, eventId: number, checkedInBy: number, notes?: string) {
+  const ev = getDb().prepare('SELECT date FROM events WHERE id = ?').get(eventId) as { date: string } | undefined;
+  if (!ev) throw new Error('Event not found');
   const existing = getDb().prepare(
-    'SELECT id FROM attendance WHERE student_id = ? AND date = ?'
-  ).get(studentId, date);
+    'SELECT id FROM attendance WHERE student_id = ? AND event_id = ?'
+  ).get(studentId, eventId);
   if (existing) {
-    // Re-check-in (e.g., returning after checkout): clear the old checkout
     getDb().prepare(
-      "UPDATE attendance SET check_in_time = datetime('now'), checked_in_by = ?, check_out_time = NULL, checked_out_by = NULL, picked_up_by = NULL WHERE student_id = ? AND date = ?"
-    ).run(checkedInBy, studentId, date);
+      "UPDATE attendance SET check_in_time = datetime('now'), checked_in_by = ?, check_out_time = NULL, checked_out_by = NULL, picked_up_by = NULL WHERE student_id = ? AND event_id = ?"
+    ).run(checkedInBy, studentId, eventId);
   } else {
     getDb().prepare(`
-      INSERT INTO attendance (student_id, date, check_in_time, checked_in_by, notes)
-      VALUES (?, ?, datetime('now'), ?, ?)
-    `).run(studentId, date, checkedInBy, notes || null);
+      INSERT INTO attendance (student_id, event_id, date, check_in_time, checked_in_by, notes)
+      VALUES (?, ?, ?, datetime('now'), ?, ?)
+    `).run(studentId, eventId, ev.date, checkedInBy, notes || null);
   }
 }
 
-export function checkOutStudent(studentId: number, date: string, checkedOutBy: number | null, pickedUpBy?: string) {
+export function checkOutStudent(studentId: number, eventId: number, checkedOutBy: number | null, pickedUpBy?: string) {
   getDb().prepare(
-    "UPDATE attendance SET check_out_time = datetime('now'), checked_out_by = ?, picked_up_by = ? WHERE student_id = ? AND date = ?"
-  ).run(checkedOutBy, pickedUpBy || null, studentId, date);
+    "UPDATE attendance SET check_out_time = datetime('now'), checked_out_by = ?, picked_up_by = ? WHERE student_id = ? AND event_id = ?"
+  ).run(checkedOutBy, pickedUpBy || null, studentId, eventId);
 }
 
 export function getPickupContacts(studentId: number) {
@@ -604,11 +1129,433 @@ export function getPickupContacts(studentId: number) {
   ).all(studentId) as { first_name: string; last_name: string; relationship: string }[];
 }
 
-export function isCheckedIn(studentId: number, date: string): boolean {
+export function isCheckedIn(studentId: number, eventId: number): boolean {
   const row = getDb().prepare(
-    'SELECT id FROM attendance WHERE student_id = ? AND date = ? AND check_in_time IS NOT NULL'
-  ).get(studentId, date);
+    'SELECT id FROM attendance WHERE student_id = ? AND event_id = ? AND check_in_time IS NOT NULL'
+  ).get(studentId, eventId);
   return !!row;
+}
+
+// ─── Events ────────────────────────────────────────────────────
+export const EVENT_MINISTRIES = ['religious_education', 'youth_group'] as const;
+export const EVENT_TYPES = ['class', 'retreat', 'conference', 'service', 'play'] as const;
+export const EVENT_RECURRENCES = ['none', 'daily', 'weekdays', 'weekly', 'monthly'] as const;
+
+export interface EventRow {
+  id: number;
+  name: string;
+  ministry: string;
+  type: string;
+  date: string;
+  location?: string;
+  description?: string;
+  recurrence: string;
+  recurrence_group?: string;
+  is_active: number;
+  created_by?: number;
+  created_at: string;
+}
+
+const toYMD = (d: Date) => d.toISOString().slice(0, 10);
+
+/** Expand a recurrence rule into a list of YYYY-MM-DD occurrence dates
+ * (inclusive of start, up to and including endDate). Capped at 400. */
+export function expandRecurrence(start: string, recurrence: string, end?: string): string[] {
+  if (recurrence === 'none' || !end) return [start];
+  const dates: string[] = [];
+  const endD = new Date(end + 'T00:00:00Z');
+  const d = new Date(start + 'T00:00:00Z');
+  const CAP = 400;
+  while (d.getTime() <= endD.getTime() && dates.length < CAP) {
+    const dow = d.getUTCDay(); // 0 Sun … 6 Sat
+    if (recurrence !== 'weekdays' || (dow !== 0 && dow !== 6)) dates.push(toYMD(d));
+    if (recurrence === 'daily' || recurrence === 'weekdays') d.setUTCDate(d.getUTCDate() + 1);
+    else if (recurrence === 'weekly') d.setUTCDate(d.getUTCDate() + 7);
+    else if (recurrence === 'monthly') d.setUTCMonth(d.getUTCMonth() + 1);
+    else break;
+  }
+  return dates.length ? dates : [start];
+}
+
+/** Create one event, or a whole recurring series. Returns the created ids. */
+export function createEvent(data: {
+  name: string; ministry: string; type: string; date: string;
+  location?: string; description?: string;
+  recurrence?: string; recurrence_end?: string; created_by?: number | null;
+}): { ids: number[]; recurrence_group: string | null } {
+  const recurrence = data.recurrence && EVENT_RECURRENCES.includes(data.recurrence as typeof EVENT_RECURRENCES[number]) ? data.recurrence : 'none';
+  const dates = recurrence === 'none' ? [data.date] : expandRecurrence(data.date, recurrence, data.recurrence_end);
+  const group = dates.length > 1 ? `rg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` : null;
+  const ins = getDb().prepare(`
+    INSERT INTO events (name, ministry, type, date, location, description, recurrence, recurrence_group, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const ids: number[] = [];
+  const tx = getDb().transaction(() => {
+    for (const date of dates) {
+      const r = ins.run(data.name, data.ministry, data.type, date, data.location || null,
+        data.description || null, recurrence, group, data.created_by ?? null);
+      ids.push(r.lastInsertRowid as number);
+    }
+  });
+  tx();
+  return { ids, recurrence_group: group };
+}
+
+export interface EventWithCount extends EventRow { attendance_count: number; }
+
+/** Searchable event list. Filters: q (name/location), ministry, type, from, to (dates). */
+export function getEvents(opts: {
+  q?: string; ministry?: string; type?: string; from?: string; to?: string; limit?: number;
+} = {}): EventWithCount[] {
+  const where: string[] = ['e.is_active = 1'];
+  const args: unknown[] = [];
+  if (opts.q) { where.push('(e.name LIKE ? OR e.location LIKE ?)'); args.push(`%${opts.q}%`, `%${opts.q}%`); }
+  if (opts.ministry) { where.push('e.ministry = ?'); args.push(opts.ministry); }
+  if (opts.type) { where.push('e.type = ?'); args.push(opts.type); }
+  if (opts.from) { where.push('e.date >= ?'); args.push(opts.from); }
+  if (opts.to) { where.push('e.date <= ?'); args.push(opts.to); }
+  const limit = Math.min(opts.limit ?? 500, 1000);
+  return getDb().prepare(`
+    SELECT e.*, (SELECT COUNT(*) FROM attendance a WHERE a.event_id = e.id AND a.check_in_time IS NOT NULL) AS attendance_count
+    FROM events e
+    WHERE ${where.join(' AND ')}
+    ORDER BY e.date DESC, e.id DESC
+    LIMIT ?
+  `).all(...args, limit) as EventWithCount[];
+}
+
+export function getEventById(id: number): EventWithCount | undefined {
+  return getDb().prepare(`
+    SELECT e.*, (SELECT COUNT(*) FROM attendance a WHERE a.event_id = e.id AND a.check_in_time IS NOT NULL) AS attendance_count
+    FROM events e WHERE e.id = ?
+  `).get(id) as EventWithCount | undefined;
+}
+
+export function updateEvent(id: number, data: Partial<{
+  name: string; ministry: string; type: string; date: string; location: string; description: string;
+}>) {
+  const allowed = ['name', 'ministry', 'type', 'date', 'location', 'description'];
+  const keys = Object.keys(data).filter(k => allowed.includes(k));
+  if (!keys.length) return;
+  const fields = keys.map(k => `${k} = ?`).join(', ');
+  const values = keys.map(k => (data as Record<string, unknown>)[k]);
+  getDb().prepare(`UPDATE events SET ${fields} WHERE id = ?`).run(...values, id);
+}
+
+/** How many active events share this recurrence group (0 for a one-off). */
+export function countSeriesEvents(recurrenceGroup?: string | null): number {
+  if (!recurrenceGroup) return 0;
+  return (getDb().prepare(
+    'SELECT COUNT(*) c FROM events WHERE recurrence_group = ? AND is_active = 1'
+  ).get(recurrenceGroup) as { c: number }).c;
+}
+
+/** Soft-delete an event (or the whole series when deleteSeries is set). */
+export function deleteEvent(id: number, deleteSeries = false) {
+  const ev = getDb().prepare('SELECT recurrence_group FROM events WHERE id = ?').get(id) as { recurrence_group?: string } | undefined;
+  if (deleteSeries && ev?.recurrence_group) {
+    getDb().prepare('UPDATE events SET is_active = 0 WHERE recurrence_group = ?').run(ev.recurrence_group);
+  } else {
+    getDb().prepare('UPDATE events SET is_active = 0 WHERE id = ?').run(id);
+  }
+}
+
+// ─── Ministry Moments ──────────────────────────────────────────
+export const MOMENT_TYPES = ['conversation', 'decision', 'prayer', 'milestone', 'concern', 'follow_up'] as const;
+
+export interface MinistryMoment {
+  id: number; student_id: number; occurred_on: string; type: string; body: string;
+  created_by?: number; created_by_name?: string; created_at: string;
+  first_name?: string; last_name?: string; grade?: string;
+}
+
+export function getMomentsForStudent(studentId: number): MinistryMoment[] {
+  return getDb().prepare(
+    'SELECT * FROM ministry_moments WHERE student_id = ? ORDER BY occurred_on DESC, id DESC'
+  ).all(studentId) as MinistryMoment[];
+}
+
+/** Searchable moments library across all students. */
+export function searchMoments(opts: { q?: string; type?: string; studentId?: number; limit?: number } = {}): MinistryMoment[] {
+  const where: string[] = ['1=1'];
+  const args: unknown[] = [];
+  if (opts.q) {
+    where.push('(m.body LIKE ? OR s.first_name LIKE ? OR s.last_name LIKE ?)');
+    args.push(`%${opts.q}%`, `%${opts.q}%`, `%${opts.q}%`);
+  }
+  if (opts.type) { where.push('m.type = ?'); args.push(opts.type); }
+  if (opts.studentId) { where.push('m.student_id = ?'); args.push(opts.studentId); }
+  return getDb().prepare(`
+    SELECT m.*, s.first_name, s.last_name, s.grade
+    FROM ministry_moments m JOIN students s ON s.id = m.student_id
+    WHERE ${where.join(' AND ')}
+    ORDER BY m.occurred_on DESC, m.id DESC
+    LIMIT ?
+  `).all(...args, Math.min(opts.limit ?? 200, 500)) as MinistryMoment[];
+}
+
+export function createMoment(data: {
+  student_id: number; occurred_on: string; type: string; body: string;
+  created_by?: number | null; created_by_name?: string | null;
+}) {
+  const r = getDb().prepare(`
+    INSERT INTO ministry_moments (student_id, occurred_on, type, body, created_by, created_by_name)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(data.student_id, data.occurred_on, data.type, data.body.trim(),
+    data.created_by ?? null, data.created_by_name ?? null);
+  return r.lastInsertRowid as number;
+}
+
+export function deleteMoment(id: number) {
+  getDb().prepare('DELETE FROM ministry_moments WHERE id = ?').run(id);
+}
+
+// ─── Checklists ────────────────────────────────────────────────
+export interface Checklist {
+  id: number; name: string; description?: string; group_id?: number;
+  is_active: number; created_at: string;
+  group_name?: string; done_count?: number; total_count?: number;
+}
+
+export function getChecklists(): Checklist[] {
+  return getDb().prepare(`
+    SELECT c.*, g.name AS group_name,
+      (SELECT COUNT(*) FROM checklist_items i WHERE i.checklist_id = c.id AND i.done = 1) AS done_count,
+      (SELECT COUNT(*) FROM students s WHERE s.is_active = 1 AND (c.group_id IS NULL OR s.group_id = c.group_id)) AS total_count
+    FROM checklists c LEFT JOIN groups g ON g.id = c.group_id
+    WHERE c.is_active = 1
+    ORDER BY c.created_at DESC
+  `).all() as Checklist[];
+}
+
+export function getChecklistById(id: number): Checklist | undefined {
+  return getDb().prepare(`
+    SELECT c.*, g.name AS group_name FROM checklists c
+    LEFT JOIN groups g ON g.id = c.group_id WHERE c.id = ?
+  `).get(id) as Checklist | undefined;
+}
+
+/** Roster for a checklist: every eligible student with their done state. */
+export function getChecklistRoster(id: number) {
+  const list = getChecklistById(id);
+  if (!list) return [];
+  const where = list.group_id ? 'AND s.group_id = ?' : '';
+  const args = list.group_id ? [list.group_id] : [];
+  return getDb().prepare(`
+    SELECT s.id AS student_id, s.first_name, s.last_name, s.grade, s.photo_url,
+           g.name AS group_name, g.color AS group_color,
+           COALESCE(i.done, 0) AS done, i.note, i.done_at
+    FROM students s
+    LEFT JOIN groups g ON g.id = s.group_id
+    LEFT JOIN checklist_items i ON i.student_id = s.id AND i.checklist_id = ?
+    WHERE s.is_active = 1 ${where}
+    ORDER BY s.last_name, s.first_name
+  `).all(id, ...args) as {
+    student_id: number; first_name: string; last_name: string; grade?: string; photo_url?: string;
+    group_name?: string; group_color?: string; done: number; note?: string; done_at?: string;
+  }[];
+}
+
+export function createChecklist(data: { name: string; description?: string; group_id?: number | null; created_by?: number | null }) {
+  const r = getDb().prepare('INSERT INTO checklists (name, description, group_id, created_by) VALUES (?, ?, ?, ?)')
+    .run(data.name.trim(), data.description?.trim() || null, data.group_id || null, data.created_by ?? null);
+  return r.lastInsertRowid as number;
+}
+
+export function setChecklistItem(checklistId: number, studentId: number, done: boolean, userId?: number | null, note?: string) {
+  getDb().prepare(`
+    INSERT INTO checklist_items (checklist_id, student_id, done, note, done_at, done_by)
+    VALUES (?, ?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, ?)
+    ON CONFLICT(checklist_id, student_id) DO UPDATE SET
+      done = excluded.done,
+      note = COALESCE(excluded.note, checklist_items.note),
+      done_at = CASE WHEN excluded.done = 1 THEN datetime('now') ELSE NULL END,
+      done_by = excluded.done_by
+  `).run(checklistId, studentId, done ? 1 : 0, note ?? null, done ? 1 : 0, userId ?? null);
+}
+
+export function deleteChecklist(id: number) {
+  getDb().prepare('UPDATE checklists SET is_active = 0 WHERE id = ?').run(id);
+}
+
+// ─── Event quick stats ─────────────────────────────────────────
+/** Breakdown of who actually attended one event. */
+export function getEventStats(eventId: number) {
+  const rows = getDb().prepare(`
+    SELECT s.grade, s.gender, s.school, g.name AS group_name, s.is_new_student
+    FROM attendance a JOIN students s ON s.id = a.student_id
+    LEFT JOIN groups g ON g.id = s.group_id
+    WHERE a.event_id = ? AND a.check_in_time IS NOT NULL
+  `).all(eventId) as { grade?: string; gender?: string; school?: string; group_name?: string; is_new_student?: number }[];
+
+  const tally = (key: 'grade' | 'gender' | 'school' | 'group_name') => {
+    const m = new Map<string, number>();
+    for (const r of rows) {
+      const v = (r[key] || '').toString().trim() || 'Not set';
+      m.set(v, (m.get(v) || 0) + 1);
+    }
+    return [...m.entries()].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count);
+  };
+
+  return {
+    total: rows.length,
+    new_students: rows.filter(r => r.is_new_student === 1).length,
+    by_grade: tally('grade'),
+    by_gender: tally('gender'),
+    by_group: tally('group_name'),
+    by_school: tally('school'),
+  };
+}
+
+// ─── Streaks & attendance consistency ──────────────────────────
+export interface StreakRow {
+  student_id: number; first_name: string; last_name: string; grade?: string;
+  group_name?: string; group_color?: string;
+  attended: number; sessions: number; rate: number;
+  current_streak: number; longest_streak: number; last_seen?: string;
+}
+
+/**
+ * Attendance consistency over a date range, optionally limited to one
+ * ministry/type of event. Sessions = the events matching the filter.
+ */
+export function getStreaks(opts: {
+  from: string; to: string; ministry?: string; type?: string; groupId?: number;
+}): StreakRow[] {
+  const evWhere: string[] = ['e.is_active = 1', 'e.date >= ?', 'e.date <= ?'];
+  const evArgs: unknown[] = [opts.from, opts.to];
+  if (opts.ministry) { evWhere.push('e.ministry = ?'); evArgs.push(opts.ministry); }
+  if (opts.type) { evWhere.push('e.type = ?'); evArgs.push(opts.type); }
+  const events = getDb().prepare(
+    `SELECT e.id, e.date FROM events e WHERE ${evWhere.join(' AND ')} ORDER BY e.date, e.id`
+  ).all(...evArgs) as { id: number; date: string }[];
+  if (events.length === 0) return [];
+
+  const stuWhere = opts.groupId ? 'AND s.group_id = ?' : '';
+  const stuArgs = opts.groupId ? [opts.groupId] : [];
+  const students = getDb().prepare(`
+    SELECT s.id, s.first_name, s.last_name, s.grade, g.name AS group_name, g.color AS group_color
+    FROM students s LEFT JOIN groups g ON g.id = s.group_id
+    WHERE s.is_active = 1 ${stuWhere}
+    ORDER BY s.last_name, s.first_name
+  `).all(...stuArgs) as { id: number; first_name: string; last_name: string; grade?: string; group_name?: string; group_color?: string }[];
+
+  const ids = events.map(e => e.id);
+  const present = getDb().prepare(`
+    SELECT student_id, event_id FROM attendance
+    WHERE check_in_time IS NOT NULL AND event_id IN (${ids.map(() => '?').join(',')})
+  `).all(...ids) as { student_id: number; event_id: number }[];
+
+  const seen = new Map<number, Set<number>>();
+  for (const p of present) {
+    if (!seen.has(p.student_id)) seen.set(p.student_id, new Set());
+    seen.get(p.student_id)!.add(p.event_id);
+  }
+
+  return students.map(s => {
+    const mine = seen.get(s.id) || new Set<number>();
+    let attended = 0, longest = 0, run = 0, current = 0, lastSeen: string | undefined;
+    for (const e of events) {
+      if (mine.has(e.id)) {
+        attended++; run++; lastSeen = e.date;
+        if (run > longest) longest = run;
+      } else {
+        run = 0;
+      }
+    }
+    current = run; // trailing run of the most recent sessions
+    return {
+      student_id: s.id, first_name: s.first_name, last_name: s.last_name, grade: s.grade,
+      group_name: s.group_name, group_color: s.group_color,
+      attended, sessions: events.length,
+      rate: events.length ? Math.round((attended / events.length) * 100) : 0,
+      current_streak: current, longest_streak: longest, last_seen: lastSeen,
+    };
+  });
+}
+
+// ─── Path of Discipleship: Five Thresholds ─────────────────────
+// Weddell, "Forming Intentional Disciples" — as adopted in the parish
+// Path of Discipleship plan. A pastoral care aid, NEVER a label.
+export const THRESHOLDS = [
+  { level: 1, name: 'Initial Trust', looks_like: 'A positive association with Jesus, the Church, or a Christian believer — even if vague.', next_step: 'Affirm, strengthen, and if possible broaden whatever trust exists.' },
+  { level: 2, name: 'Spiritual Curiosity', looks_like: 'Genuine interest in knowing more about Jesus or the Faith.', next_step: 'Answer questions honestly; invite to low-commitment events; simple resources (Sunday Gospel reflections, FORMED, Hallow).' },
+  { level: 3, name: 'Openness', looks_like: 'Often triggered by a life event. The hardest threshold to cross. Openness to who Jesus is in their life and the possibility of really following Him.', next_step: 'Share stories of struggles and wins in faith; personal invitation to Daily Mass or Adoration; easy commitments.' },
+  { level: 4, name: 'Spiritual Seeking', looks_like: 'Actively trying out a relationship with Jesus Christ specifically. Seeking or in the midst of an encounter with Him.', next_step: 'Small group, mentor or sponsor relationship, deeper formation content. Attending Mass regularly.' },
+  { level: 5, name: 'Intentional Discipleship', looks_like: 'A conscious decision to follow Christ and reorder one’s life within His Church.', next_step: 'Formation for mission: invite into ministry, leadership, evangelization.' },
+] as const;
+
+export interface ThresholdAssessment {
+  id: number; student_id: number; threshold: number;
+  next_step?: string; notes?: string; ministry_connection?: string;
+  assessed_on: string; assessed_by?: number; assessed_by_name?: string; created_at: string;
+}
+
+export function getThresholdHistory(studentId: number): ThresholdAssessment[] {
+  return getDb().prepare(
+    'SELECT * FROM threshold_assessments WHERE student_id = ? ORDER BY assessed_on DESC, id DESC'
+  ).all(studentId) as ThresholdAssessment[];
+}
+
+export function getCurrentThreshold(studentId: number): ThresholdAssessment | undefined {
+  return getDb().prepare(
+    'SELECT * FROM threshold_assessments WHERE student_id = ? ORDER BY assessed_on DESC, id DESC LIMIT 1'
+  ).get(studentId) as ThresholdAssessment | undefined;
+}
+
+export function createThresholdAssessment(data: {
+  student_id: number; threshold: number; next_step?: string; notes?: string;
+  ministry_connection?: string; assessed_on: string;
+  assessed_by?: number | null; assessed_by_name?: string | null;
+}) {
+  const r = getDb().prepare(`
+    INSERT INTO threshold_assessments
+      (student_id, threshold, next_step, notes, ministry_connection, assessed_on, assessed_by, assessed_by_name)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(data.student_id, data.threshold, data.next_step?.trim() || null, data.notes?.trim() || null,
+    data.ministry_connection?.trim() || null, data.assessed_on, data.assessed_by ?? null, data.assessed_by_name ?? null);
+  return r.lastInsertRowid as number;
+}
+
+/** The Path roster: every active student with their latest assessment (if any). */
+export function getThresholdRoster(opts: { groupId?: number; threshold?: number; unassessed?: boolean } = {}) {
+  const rows = getDb().prepare(`
+    SELECT s.id AS student_id, s.first_name, s.last_name, s.grade,
+           g.name AS group_name, g.color AS group_color,
+           t.threshold, t.next_step, t.ministry_connection,
+           t.assessed_on, t.assessed_by_name
+    FROM students s
+    LEFT JOIN groups g ON g.id = s.group_id
+    LEFT JOIN threshold_assessments t ON t.id = (
+      SELECT id FROM threshold_assessments x WHERE x.student_id = s.id
+      ORDER BY x.assessed_on DESC, x.id DESC LIMIT 1
+    )
+    WHERE s.is_active = 1 ${opts.groupId ? 'AND s.group_id = ?' : ''}
+    ORDER BY s.last_name, s.first_name
+  `).all(...(opts.groupId ? [opts.groupId] : [])) as {
+    student_id: number; first_name: string; last_name: string; grade?: string;
+    group_name?: string; group_color?: string; threshold?: number;
+    next_step?: string; ministry_connection?: string; assessed_on?: string; assessed_by_name?: string;
+  }[];
+  if (opts.unassessed) return rows.filter(r => !r.threshold);
+  if (opts.threshold) return rows.filter(r => r.threshold === opts.threshold);
+  return rows;
+}
+
+/** Attendance records (checked-in / out) for a single event, with student info. */
+export function getAttendanceByEvent(eventId: number) {
+  return getDb().prepare(`
+    SELECT a.*, s.first_name, s.last_name, s.photo_url, s.group_id,
+           g.name as group_name, g.color as group_color,
+           u.name as checked_in_by_name
+    FROM attendance a
+    JOIN students s ON s.id = a.student_id
+    LEFT JOIN groups g ON g.id = s.group_id
+    LEFT JOIN users u ON u.id = a.checked_in_by
+    WHERE a.event_id = ?
+    ORDER BY a.check_in_time
+  `).all(eventId) as AttendanceRecord[];
 }
 
 export function getAttendanceStats(groupId?: number) {
@@ -650,6 +1597,10 @@ export function getUpcomingBirthdays(days = 7): StudentWithGroup[] {
 
 // ─── Attendance trend ──────────────────────────────────────────
 export function getAttendanceTrend(groupIds?: number[]): { week: string; count: number }[] {
+  // An empty list means "this user has been granted no groups" — return nothing.
+  // Only `undefined` means "no filtering", which is the admin path. Collapsing
+  // the two would show every student to a user with no assignments.
+  if (groupIds && groupIds.length === 0) return [];
   const db = getDb();
   const results: { week: string; count: number }[] = [];
 
@@ -665,7 +1616,7 @@ export function getAttendanceTrend(groupIds?: number[]): { week: string; count: 
     const label = weekStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
     let row: { count: number };
-    if (!groupIds || groupIds.length === 0) {
+    if (!groupIds) {
       row = db.prepare(`
         SELECT COUNT(DISTINCT a.student_id) as count
         FROM attendance a
@@ -687,11 +1638,15 @@ export function getAttendanceTrend(groupIds?: number[]): { week: string; count: 
 
 // ─── Attendance report ─────────────────────────────────────────
 export function getAttendanceReport(startDate: string, endDate: string, groupIds?: number[]) {
+  // An empty list means "this user has been granted no groups" — return nothing.
+  // Only `undefined` means "no filtering", which is the admin path. Collapsing
+  // the two would show every student to a user with no assignments.
+  if (groupIds && groupIds.length === 0) return [];
   const db = getDb();
 
   // Count total session days in range
   let sessionRows: { date: string }[];
-  if (!groupIds || groupIds.length === 0) {
+  if (!groupIds) {
     sessionRows = db.prepare(
       `SELECT DISTINCT date FROM attendance WHERE date >= ? AND date <= ? AND check_in_time IS NOT NULL`
     ).all(startDate, endDate) as { date: string }[];
@@ -707,7 +1662,7 @@ export function getAttendanceReport(startDate: string, endDate: string, groupIds
   const totalSessions = sessionRows.length;
 
   let rows: { student_id: number; first_name: string; last_name: string; group_name: string; count: number }[];
-  if (!groupIds || groupIds.length === 0) {
+  if (!groupIds) {
     rows = db.prepare(`
       SELECT s.id as student_id, s.first_name, s.last_name,
              COALESCE(g.name, 'No Group') as group_name,
@@ -744,6 +1699,43 @@ export function getAttendanceReport(startDate: string, endDate: string, groupIds
 // ─── Family queries ─────────────────────────────────────────────
 export function getAllFamilies() {
   return getDb().prepare('SELECT * FROM families ORDER BY name').all() as Family[];
+}
+
+// Families with a member count + a color swatch, for the family list view.
+export function getFamiliesWithCounts() {
+  return getDb().prepare(`
+    SELECT f.id, f.name, f.notes, f.household_id,
+           COUNT(s.id) as member_count
+    FROM families f
+    LEFT JOIN students s ON s.family_id = f.id AND s.is_active = 1
+    GROUP BY f.id
+    HAVING member_count > 0
+    ORDER BY f.name
+  `).all() as (Family & { member_count: number })[];
+}
+
+export function findFamilyByHousehold(householdId: string): { id: number } | undefined {
+  return getDb().prepare('SELECT id FROM families WHERE household_id = ?').get(householdId) as { id: number } | undefined;
+}
+
+// Families with their student members nested — for the Families view.
+export function getFamiliesWithMembers() {
+  const families = getFamiliesWithCounts();
+  return families.map(f => ({
+    ...f,
+    members: getDb().prepare(`
+      SELECT s.id, s.first_name, s.last_name, s.grade, s.photo_url,
+             g.name as group_name, g.color as group_color
+      FROM students s LEFT JOIN groups g ON g.id = s.group_id
+      WHERE s.family_id = ? AND s.is_active = 1
+      ORDER BY CASE s.grade WHEN 'K' THEN 0 ELSE CAST(s.grade AS INTEGER) END DESC, s.first_name
+    `).all(f.id) as { id: number; first_name: string; last_name: string; grade?: string; photo_url?: string; group_name?: string; group_color?: string }[],
+  }));
+}
+
+export function createFamilyWithHousehold(name: string, householdId: string) {
+  const result = getDb().prepare('INSERT INTO families (name, household_id) VALUES (?, ?)').run(name, householdId);
+  return result.lastInsertRowid as number;
 }
 
 export function getFamilyById(id: number) {
@@ -904,7 +1896,7 @@ export interface DbUser {
   name: string;
   email: string;
   password_hash: string;
-  role: 'admin' | 'staff';
+  role: Role;
   is_active: number;
   created_at: string;
   must_change_password: number;
@@ -914,9 +1906,11 @@ export interface PublicUser {
   id: number;
   name: string;
   email: string;
-  role: 'admin' | 'staff';
+  role: Role;
   is_active: number;
   created_at: string;
+  last_login_at: string | null;
+  last_seen_at: string | null;
 }
 
 export interface Group {
@@ -1445,6 +2439,20 @@ export function getSacramentPrepAlerts(): PrepAlert[] {
 }
 
 // ─── Weekly summary data ───────────────────────────────────────
+/**
+ * SQL fragment matching birthdays in the next 7 days. Written as an explicit
+ * CASE because a plain BETWEEN on 'MM-DD' silently returns nothing across the
+ * new year, when the window start ('12-28') sorts after its end ('01-04').
+ * Expects the students table to be aliased `s`.
+ */
+const BIRTHDAY_WINDOW = `(
+  CASE WHEN strftime('%m-%d','now') <= strftime('%m-%d','now','+7 days')
+    THEN strftime('%m-%d', s.date_of_birth) BETWEEN strftime('%m-%d','now') AND strftime('%m-%d','now','+7 days')
+    ELSE strftime('%m-%d', s.date_of_birth) >= strftime('%m-%d','now')
+      OR strftime('%m-%d', s.date_of_birth) <= strftime('%m-%d','now','+7 days')
+  END
+)`;
+
 export function getWeeklySummaryData() {
   const db = getDb();
   const attendance = db.prepare(`
@@ -1464,9 +2472,8 @@ export function getWeeklySummaryData() {
   `).all() as { first_name: string; last_name: string; visit_count: number }[];
 
   const birthdays = db.prepare(`
-    SELECT first_name, last_name, date_of_birth FROM students
-    WHERE is_active = 1 AND date_of_birth IS NOT NULL
-      AND strftime('%m-%d', date_of_birth) BETWEEN strftime('%m-%d', 'now') AND strftime('%m-%d', 'now', '+7 days')
+    SELECT s.first_name, s.last_name, s.date_of_birth FROM students s
+    WHERE s.is_active = 1 AND s.date_of_birth IS NOT NULL AND ${BIRTHDAY_WINDOW}
   `).all() as { first_name: string; last_name: string; date_of_birth: string }[];
 
   return {
@@ -1474,4 +2481,109 @@ export function getWeeklySummaryData() {
     absent: getAbsentStudents(21),
     prepAlerts: getSacramentPrepAlerts(),
   };
+}
+
+export interface GroupSummaryData {
+  attendance: { date: string; count: number }[];
+  newStudents: { first_name: string; last_name: string; group_name: string | null }[];
+  birthdays: { first_name: string; last_name: string; date_of_birth: string }[];
+  absent: {
+    first_name: string; last_name: string; group_name: string | null;
+    last_seen: string; contact_name: string | null; contact_phone: string | null;
+  }[];
+  groupNames: string[];
+}
+
+/**
+ * The weekly recap a catechist or core team member sees: their own groups only.
+ * `groupIds` empty means the person has no group assignments and so gets nothing
+ * — never the whole parish. `includeContacts` reflects can_view_contacts and
+ * decides whether follow-up phone numbers appear at all.
+ */
+export function getGroupSummaryData(groupIds: number[], includeContacts: boolean): GroupSummaryData {
+  const db = getDb();
+  if (groupIds.length === 0) {
+    return { attendance: [], newStudents: [], birthdays: [], absent: [], groupNames: [] };
+  }
+  const ph = groupIds.map(() => '?').join(',');
+
+  const groupNames = (db.prepare(`SELECT name FROM groups WHERE id IN (${ph}) ORDER BY name`)
+    .all(...groupIds) as { name: string }[]).map(g => g.name);
+
+  const attendance = db.prepare(`
+    SELECT a.date, COUNT(*) as count
+    FROM attendance a JOIN students s ON s.id = a.student_id
+    WHERE a.check_in_time IS NOT NULL AND a.date >= date('now','-7 days')
+      AND s.group_id IN (${ph})
+    GROUP BY a.date ORDER BY a.date
+  `).all(...groupIds) as { date: string; count: number }[];
+
+  const newStudents = db.prepare(`
+    SELECT s.first_name, s.last_name, g.name as group_name
+    FROM students s LEFT JOIN groups g ON g.id = s.group_id
+    WHERE s.is_active = 1 AND s.enrolled_date >= date('now','-7 days')
+      AND s.group_id IN (${ph})
+    ORDER BY s.last_name
+  `).all(...groupIds) as GroupSummaryData['newStudents'];
+
+  const birthdays = db.prepare(`
+    SELECT s.first_name, s.last_name, s.date_of_birth
+    FROM students s
+    WHERE s.is_active = 1 AND s.date_of_birth IS NOT NULL
+      AND s.group_id IN (${ph}) AND ${BIRTHDAY_WINDOW}
+  `).all(...groupIds) as GroupSummaryData['birthdays'];
+
+  const contactCols = includeContacts
+    ? `(SELECT c.first_name || ' ' || c.last_name FROM contacts c
+         WHERE c.student_id = s.id AND c.phone IS NOT NULL
+         ORDER BY c.is_primary DESC LIMIT 1) as contact_name,
+       (SELECT c.phone FROM contacts c
+         WHERE c.student_id = s.id AND c.phone IS NOT NULL
+         ORDER BY c.is_primary DESC LIMIT 1) as contact_phone`
+    : `NULL as contact_name, NULL as contact_phone`;
+
+  const absent = db.prepare(`
+    SELECT s.first_name, s.last_name, g.name as group_name,
+           MAX(a.date) as last_seen, ${contactCols}
+    FROM students s
+    JOIN attendance a ON a.student_id = s.id AND a.check_in_time IS NOT NULL
+    LEFT JOIN groups g ON g.id = s.group_id
+    WHERE s.is_active = 1 AND s.group_id IN (${ph})
+    GROUP BY s.id
+    HAVING MAX(a.date) < date('now','-21 days')
+    ORDER BY last_seen ASC
+  `).all(...groupIds) as GroupSummaryData['absent'];
+
+  return { attendance, newStudents, birthdays, absent, groupNames };
+}
+
+export interface SummaryRecipient {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+  groupIds: number[];
+  includeContacts: boolean;
+}
+
+/** Active users in `role` who haven't opted out and have at least one group. */
+export function getSummaryRecipients(role: string): SummaryRecipient[] {
+  const db = getDb();
+  const users = db.prepare(`
+    SELECT id, name, email, role FROM users
+    WHERE role = ? AND is_active = 1 AND weekly_email = 1 AND email IS NOT NULL AND email != ''
+  `).all(role) as { id: number; name: string; email: string; role: string }[];
+
+  return users.map(u => {
+    const access = db.prepare(
+      'SELECT group_id, can_view_contacts FROM user_group_access WHERE user_id = ?'
+    ).all(u.id) as { group_id: number; can_view_contacts: number }[];
+    return {
+      ...u,
+      groupIds: access.map(a => a.group_id),
+      // Only share phone numbers if they may see contacts for every group they'd
+      // be reading about — the email has no per-group permission granularity.
+      includeContacts: access.length > 0 && access.every(a => a.can_view_contacts === 1),
+    };
+  }).filter(r => r.groupIds.length > 0);
 }

@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
-import { User, Lock, CheckCircle, AlertCircle, ShieldAlert } from 'lucide-react';
+import PageHeader from '@/components/PageHeader';
+import { User, Lock, CheckCircle, AlertCircle, ShieldAlert, Monitor } from 'lucide-react';
 
 interface Profile { id: number; name: string; email: string; role: string; must_change_password?: boolean; }
 type AlertMsg = { type: 'success' | 'error'; message: string } | null;
@@ -17,12 +18,18 @@ export default function AccountPage() {
   const [pwAlert, setPwAlert] = useState<AlertMsg>(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingPw, setSavingPw] = useState(false);
+  const [pinForm, setPinForm] = useState({ pin: '', confirm: '' });
+  const [pinAlert, setPinAlert] = useState<AlertMsg>(null);
+  const [savingPin, setSavingPin] = useState(false);
+  const [hasPin, setHasPin] = useState(false);
 
   useEffect(() => {
     fetch('/api/account').then(r => r.json()).then(d => {
       setProfile(d);
       setProfileForm({ name: d.name, email: d.email });
     });
+    fetch('/api/account/kiosk-pin').then(r => r.json())
+      .then(d => setHasPin(!!d.has_pin)).catch(() => {});
   }, []);
 
   async function saveProfile(e: React.FormEvent) {
@@ -42,6 +49,51 @@ export default function AccountPage() {
       setProfileAlert({ type: 'success', message: 'Profile updated successfully' });
     }
     setSavingProfile(false);
+  }
+
+  async function savePin(e: React.FormEvent) {
+    e.preventDefault();
+    setPinAlert(null);
+    if (pinForm.pin !== pinForm.confirm) {
+      setPinAlert({ type: 'error', message: 'The two PINs do not match' });
+      return;
+    }
+    if (!/^\d{4,8}$/.test(pinForm.pin)) {
+      setPinAlert({ type: 'error', message: 'PIN must be 4 to 8 digits' });
+      return;
+    }
+    setSavingPin(true);
+    try {
+      const res = await fetch('/api/account/kiosk-pin', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: pinForm.pin }),
+      });
+      const data = await res.json();
+      if (!res.ok) { setPinAlert({ type: 'error', message: data.error || 'Could not save PIN' }); return; }
+      setHasPin(true);
+      setPinForm({ pin: '', confirm: '' });
+      setPinAlert({ type: 'success', message: 'Kiosk PIN saved' });
+    } catch {
+      setPinAlert({ type: 'error', message: 'Could not save PIN — please try again' });
+    } finally {
+      setSavingPin(false);
+    }
+  }
+
+  async function removePin() {
+    setSavingPin(true);
+    setPinAlert(null);
+    try {
+      const res = await fetch('/api/account/kiosk-pin', { method: 'DELETE' });
+      if (!res.ok) throw new Error();
+      setHasPin(false);
+      setPinForm({ pin: '', confirm: '' });
+      setPinAlert({ type: 'success', message: 'Kiosk PIN removed' });
+    } catch {
+      setPinAlert({ type: 'error', message: 'Could not remove PIN' });
+    } finally {
+      setSavingPin(false);
+    }
   }
 
   async function savePassword(e: React.FormEvent) {
@@ -88,7 +140,7 @@ export default function AccountPage() {
   return (
     <AppShell>
       <div className="max-w-lg space-y-5">
-        <h1 className="text-2xl font-medium text-gray-900">Account Settings</h1>
+        <PageHeader title="Account Settings" />
 
         {profile.must_change_password && (
           <div className="card p-5 bg-amber-50 border-2 border-amber-300 flex items-start gap-3">
@@ -160,6 +212,63 @@ export default function AccountPage() {
               {savingPw ? <Spinner /> : null}
               {savingPw ? 'Changing…' : 'Change Password'}
             </button>
+          </form>
+        </div>
+
+        {/* Kiosk exit PIN */}
+        <div className="card p-6">
+          <div className="flex items-center gap-3 mb-2">
+            <div className="w-10 h-10 rounded-full bg-primary-100 flex items-center justify-center">
+              <Monitor size={18} className="text-primary-700" />
+            </div>
+            <div className="flex-1">
+              <h2 className="font-medium text-gray-900">Kiosk Exit PIN</h2>
+              <p className="text-xs text-gray-500 mt-0.5">
+                {hasPin
+                  ? 'A PIN is set — you can use it to leave Kiosk Mode'
+                  : 'Set a PIN so you can leave Kiosk Mode on the check-in tablet'}
+              </p>
+            </div>
+            {hasPin && (
+              <span className="text-xs font-medium bg-emerald-100 text-emerald-700 px-2.5 py-1 rounded-full">Set</span>
+            )}
+          </div>
+          <p className="text-xs text-gray-400 mb-4 leading-relaxed">
+            Kiosk Mode is locked down so students can&apos;t wander back into the app. Your PIN is personal — 4 to 8 digits,
+            and it is stored encrypted. Anyone with a PIN can unlock the tablet, and the exit is recorded in the audit log.
+          </p>
+
+          <form onSubmit={savePin} className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                  {hasPin ? 'New PIN' : 'Create PIN'}
+                </label>
+                <input type="password" inputMode="numeric" pattern="\d*" maxLength={8}
+                  value={pinForm.pin}
+                  onChange={e => setPinForm(p => ({ ...p, pin: e.target.value.replace(/\D/g, '') }))}
+                  placeholder="4–8 digits" autoComplete="off" className="field-outlined tracking-widest" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1.5">Confirm PIN</label>
+                <input type="password" inputMode="numeric" pattern="\d*" maxLength={8}
+                  value={pinForm.confirm}
+                  onChange={e => setPinForm(p => ({ ...p, confirm: e.target.value.replace(/\D/g, '') }))}
+                  autoComplete="off" className="field-outlined tracking-widest" />
+              </div>
+            </div>
+            {pinAlert && <Alert {...pinAlert} />}
+            <div className="flex gap-3">
+              <button type="submit" disabled={savingPin} className="btn-filled flex-1">
+                {savingPin ? <Spinner /> : null}
+                {savingPin ? 'Saving…' : hasPin ? 'Update PIN' : 'Create PIN'}
+              </button>
+              {hasPin && (
+                <button type="button" onClick={removePin} disabled={savingPin} className="btn-outlined">
+                  Remove
+                </button>
+              )}
+            </div>
           </form>
         </div>
       </div>

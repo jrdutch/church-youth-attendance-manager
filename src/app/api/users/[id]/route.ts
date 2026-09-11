@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession, validatePassword } from '@/lib/auth';
 import { updateUser, deleteUser } from '@/lib/db';
+import { isValidRole } from '@/lib/roles';
 import bcrypt from 'bcryptjs';
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -12,7 +13,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   if (data.name) update.name = data.name;
   if (data.email) update.email = data.email.toLowerCase().trim();
-  if (data.role) update.role = data.role;
+  if (data.role) {
+    if (!isValidRole(data.role)) return NextResponse.json({ error: 'Unknown role' }, { status: 400 });
+    update.role = data.role;
+  }
   if (typeof data.is_active === 'number') update.is_active = data.is_active;
   if (data.password) {
     const policyError = validatePassword(data.password);

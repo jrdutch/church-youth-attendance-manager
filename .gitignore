@@ -19,6 +19,10 @@ public/uploads/
 # Secrets (JWT, webhook key, email password)
 .env.local
 .env*.local
+# Timestamped copies made before editing .env.local — these hold JWT_SECRET
+# and BACKUP_ENCRYPTION_KEY, and the patterns above do not catch them.
+.env.local.bak.*
+.env*.bak*
 
 # Your church's logo (repo ships a generic placeholder)
 public/logo.png

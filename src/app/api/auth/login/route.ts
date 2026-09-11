@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
-import { getUserByEmail, addAuditLog } from '@/lib/db';
+import { getUserByEmail, addAuditLog, recordUserLogin } from '@/lib/db';
 import { createSession, setSessionCookie } from '@/lib/auth';
 import { checkLoginAllowed, recordLoginFailure, recordLoginSuccess, clientIp } from '@/lib/ratelimit';
 
@@ -42,6 +42,7 @@ export async function POST(req: NextRequest) {
     }
 
     recordLoginSuccess(normalizedEmail);
+    recordUserLogin(user.id);
 
     const mustChange = user.must_change_password === 1;
     const token = await createSession({

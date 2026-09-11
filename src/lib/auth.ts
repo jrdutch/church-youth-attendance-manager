@@ -1,6 +1,7 @@
 import { SignJWT, jwtVerify } from 'jose';
 import { cookies } from 'next/headers';
 import { NextRequest } from 'next/server';
+import type { Role } from './roles';
 
 // Refuse to run without a real secret — a guessable secret means anyone
 // can forge admin sessions. Generate one with:  openssl rand -hex 32
@@ -19,7 +20,7 @@ export interface SessionPayload {
   userId: number;
   email: string;
   name: string;
-  role: 'admin' | 'staff';
+  role: Role;
   mustChangePassword?: boolean;
 }
 

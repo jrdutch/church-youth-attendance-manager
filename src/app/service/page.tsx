@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import Link from 'next/link';
 import { toast } from '@/components/Toast';
 import { Award, Star, Trophy, Plus, RefreshCw, ChevronRight, Flame } from 'lucide-react';
@@ -106,20 +107,18 @@ export default function ServicePage() {
       <div className="space-y-5 max-w-4xl">
 
         {/* Header */}
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div>
-            <h1 className="text-2xl font-medium text-gray-900">Service Points</h1>
-            <p className="text-sm text-gray-500 mt-0.5">Grades 6–12 · Scholarship reward program</p>
-          </div>
-          <div className="flex gap-2">
-            <button onClick={load} className="btn-icon text-gray-400 hover:text-primary-600" title="Refresh">
+        <PageHeader
+          title="Service Points"
+          subtitle="Grades 6–12 · Scholarship reward program"
+          actions={<>
+            <button onClick={load} className="p-2 rounded-lg text-white/70 hover:text-white hover:bg-white/10 transition-colors" title="Refresh">
               <RefreshCw size={18} />
             </button>
-            <Link href="/service/log" className="btn-filled flex items-center gap-2 text-sm">
+            <Link href="/service/log" className="btn-on-navy flex items-center gap-2 text-sm">
               <Plus size={16} /> Log Service
             </Link>
-          </div>
-        </div>
+          </>}
+        />
 
         {/* Summary stats */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">

@@ -4,11 +4,13 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import * as XLSX from 'xlsx';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import Avatar from '@/components/Avatar';
 import Badge from '@/components/Badge';
 import Modal from '@/components/Modal';
 import { toast } from '@/components/Toast';
 import { ListSkeleton } from '@/components/Skeleton';
+import { matchGradeGroupId } from '@/lib/gradeGroup';
 import { UserPlus, Search, Filter, ChevronRight, Upload, FileSpreadsheet, CheckCircle, AlertCircle, X } from 'lucide-react';
 
 interface Student {
@@ -125,17 +127,17 @@ export default function StudentsPage() {
   return (
     <AppShell>
       <div className="space-y-5">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <h1 className="text-2xl font-bold text-gray-900">Students</h1>
-          <div className="flex items-center gap-2">
-            <button onClick={() => setShowImportModal(true)} className="btn-outlined">
+        <PageHeader
+          title="Students"
+          actions={<>
+            <button onClick={() => setShowImportModal(true)} className="btn-on-navy-outline">
               <Upload size={15} /> Import Excel
             </button>
-            <button onClick={() => setShowAddModal(true)} className="btn-filled">
+            <button onClick={() => setShowAddModal(true)} className="btn-on-navy">
               <UserPlus size={15} /> Add Student
             </button>
-          </div>
-        </div>
+          </>}
+        />
 
         <div className="flex gap-3 flex-wrap">
           <div className="relative flex-1 min-w-48">
@@ -612,7 +614,11 @@ function StudentForm({ form, setForm, groups, onSubmit, saving, onCancel }: {
           <label className="block text-sm font-medium text-gray-700 mb-1">Grade</label>
           <select
             value={form.grade}
-            onChange={e => setForm(p => ({ ...p, grade: e.target.value }))}
+            onChange={e => {
+              const grade = e.target.value;
+              const gid = matchGradeGroupId(grade, groups);
+              setForm(p => ({ ...p, grade, group_id: gid ? String(gid) : p.group_id }));
+            }}
             className="field-outlined bg-white cursor-pointer"
           >
             <option value="">Select grade</option>

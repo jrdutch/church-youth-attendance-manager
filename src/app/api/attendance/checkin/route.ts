@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionFromRequest } from '@/lib/auth';
 import { checkInStudent, isCheckedIn, getStudentById, userGroupPermissions, getMedicalInfo, addAuditLog } from '@/lib/db';
-import { format } from 'date-fns';
 
 // Kiosk medical preview: GET /api/attendance/checkin?student_id=X&kiosk_preview=1
 // Returns medical alert info without checking in (no auth required for kiosk)
@@ -34,11 +33,10 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await getSessionFromRequest(req);
   const body = await req.json();
-  const { student_id, date, notes, kiosk_mode } = body;
+  const { student_id, event_id, notes, kiosk_mode } = body;
 
   if (!student_id) return NextResponse.json({ error: 'student_id required' }, { status: 400 });
-
-  const today = date || format(new Date(), 'yyyy-MM-dd');
+  if (!event_id) return NextResponse.json({ error: 'event_id required' }, { status: 400 });
 
   const student = getStudentById(Number(student_id));
   if (!student) return NextResponse.json({ error: 'Student not found' }, { status: 404 });
@@ -51,29 +49,29 @@ export async function POST(req: NextRequest) {
       if (!perms?.can_take_attendance) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    checkInStudent(Number(student_id), today, session.userId, notes);
+    checkInStudent(Number(student_id), Number(event_id), session.userId, notes);
     addAuditLog(
       session.userId,
       session.name || session.email || 'Staff',
       'check_in',
       'student',
       Number(student_id),
-      `Checked in ${student.first_name} ${student.last_name} on ${today}`
+      `Checked in ${student.first_name} ${student.last_name} (event #${event_id})`
     );
   } else {
     // Kiosk mode: check in with system user
-    checkInStudent(Number(student_id), today, 1, notes);
+    checkInStudent(Number(student_id), Number(event_id), 1, notes);
     addAuditLog(
       null,
       'Kiosk',
       'check_in',
       'student',
       Number(student_id),
-      `Kiosk check-in: ${student.first_name} ${student.last_name} on ${today}`
+      `Kiosk check-in: ${student.first_name} ${student.last_name} (event #${event_id})`
     );
   }
 
-  const alreadyIn = isCheckedIn(Number(student_id), today);
+  const alreadyIn = isCheckedIn(Number(student_id), Number(event_id));
 
   // Include medical alert info for kiosk to use
   const medical = getMedicalInfo(Number(student_id));
