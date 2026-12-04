@@ -289,12 +289,14 @@ export default function AdminUsersPage() {
     }
   }
 
-  async function grantAllSubGroups(parentId: number, grant: boolean) {
-    const children = groups.filter(g => g.parent_id === parentId);
-    for (const c of children) {
-      const hasAccess = !!permissions.find(p => p.group_id === c.id);
-      if (grant && !hasAccess) await toggleGroupAccess(c.id, true);
-      if (!grant && hasAccess) await toggleGroupAccess(c.id, false);
+  /** Grants (or removes) the parent group itself plus every sub-group. The
+   *  parent matters on its own: students can sit directly in it, as the
+   *  high-schoolers do in Youth Group. */
+  async function grantWholeGroup(parentId: number, grant: boolean) {
+    const all = [parentId, ...groups.filter(g => g.parent_id === parentId).map(g => g.id)];
+    for (const id of all) {
+      const hasAccess = !!permissions.find(p => p.group_id === id);
+      if (grant !== hasAccess) await toggleGroupAccess(id, grant);
     }
   }
 
@@ -554,9 +556,11 @@ export default function AdminUsersPage() {
               // For parent groups with children: show "grant all" toggle
               // For leaf groups: show individual access toggle
               if (hasChildren) {
-                const grantedChildren = children.filter(c => !!permissions.find(p => p.group_id === c.id));
-                const allGranted = grantedChildren.length === children.length;
-                const someGranted = grantedChildren.length > 0;
+                // The parent counts too — students can belong to it directly.
+                const inGroup = [g, ...children];
+                const grantedHere = inGroup.filter(x => !!permissions.find(p => p.group_id === x.id));
+                const allGranted = grantedHere.length === inGroup.length;
+                const someGranted = grantedHere.length > 0;
 
                 return (
                   <div key={g.id} className="border border-gray-200 rounded-xl overflow-hidden">
@@ -566,7 +570,7 @@ export default function AdminUsersPage() {
                         <div className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: g.color }} />
                         <span className="font-medium text-gray-900 text-sm">{g.name}</span>
                         <span className="text-xs text-gray-400">
-                          ({grantedChildren.length}/{children.length} sub-groups)
+                          ({grantedHere.length}/{inGroup.length} granted)
                         </span>
                         {expanded ? <ChevronDown size={14} className="text-gray-400 ml-auto" /> : <ChevronRight size={14} className="text-gray-400 ml-auto" />}
                       </button>
@@ -574,7 +578,7 @@ export default function AdminUsersPage() {
                       <div className="flex items-center gap-2">
                         <span className="text-xs text-gray-500">{allGranted ? 'All granted' : someGranted ? 'Partial' : 'No access'}</span>
                         <div
-                          onClick={() => grantAllSubGroups(g.id, !allGranted)}
+                          onClick={() => grantWholeGroup(g.id, !allGranted)}
                           className={`w-10 h-6 rounded-full transition-colors cursor-pointer ${
                             allGranted ? 'bg-primary-600' : someGranted ? 'bg-primary-300' : 'bg-gray-300'
                           }`}
@@ -587,7 +591,9 @@ export default function AdminUsersPage() {
                     {/* Sub-groups */}
                     {expanded && (
                       <div className="divide-y divide-gray-100">
-                        {children.map(c => {
+                        {/* The parent itself first, then its sub-groups */}
+                        {inGroup.map(c => {
+                          const isSelf = c.id === g.id;
                           const cp = permissions.find(p => p.group_id === c.id);
                           const cHas = !!cp;
                           return (
@@ -595,7 +601,9 @@ export default function AdminUsersPage() {
                               <div className="flex items-center justify-between mb-2">
                                 <div className="flex items-center gap-2 pl-4">
                                   <div className="w-2 h-2 rounded-full" style={{ backgroundColor: c.color }} />
-                                  <span className="text-sm font-medium text-gray-800">{c.name}</span>
+                                  <span className="text-sm font-medium text-gray-800">
+                                    {isSelf ? `${c.name} — students in this group` : c.name}
+                                  </span>
                                 </div>
                                 <label className="flex items-center gap-2 cursor-pointer">
                                   <span className="text-xs text-gray-500">{cHas ? 'Access' : 'No access'}</span>

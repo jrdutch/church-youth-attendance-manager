@@ -10,8 +10,8 @@ import Modal from '@/components/Modal';
 import { toast, confirmDialog } from '@/components/Toast';
 import { MINISTRY_LABELS, TYPE_LABELS, RECURRENCE_LABELS, TYPE_BADGE, MINISTRY_BADGE } from '@/lib/eventLabels';
 import {
-  ArrowLeft, CalendarCheck, CheckCircle, Clock, LogOut, Filter,
-  MapPin, Repeat, Edit, Trash2, Printer, AlertTriangle,
+  ArrowLeft, CheckCircle, Clock, Filter,
+  MapPin, Repeat, Edit, Trash2, Printer, AlertTriangle, Undo2,
 } from 'lucide-react';
 import { format } from 'date-fns';
 
@@ -96,8 +96,9 @@ export default function EventDetailPage() {
   const checkedInIds = new Set(records.map(r => r.student_id));
   const visibleStudents = students.filter(s => !filterGroup || s.group_id === Number(filterGroup));
   const notCheckedIn = visibleStudents.filter(s => !checkedInIds.has(s.id));
-  const present = records.filter(r => r.check_in_time && !r.check_out_time);
-  const checkedOut = records.filter(r => r.check_out_time);
+  // Attendance is simply present or not: any record with a check-in counts as
+  // present (older records may also carry a check-out time — they were still here).
+  const present = records.filter(r => r.check_in_time);
 
   async function checkIn(studentId: number) {
     setProcessing(studentId);
@@ -112,17 +113,23 @@ export default function EventDetailPage() {
     finally { setProcessing(null); }
   }
 
-  async function checkOut(studentId: number) {
-    setProcessing(studentId);
+  /** Undo "present" — deletes the record, so they don't count in any report.
+   *  One tap, like marking present; re-marking is the undo for the undo. */
+  async function markNotPresent(r: AttendanceRecord) {
+    setProcessing(r.student_id);
     try {
-      const res = await fetch('/api/attendance/checkout', {
+      const res = await fetch('/api/attendance/correct', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ student_id: studentId, event_id: id }),
+        body: JSON.stringify({ student_id: r.student_id, event_id: id, action: 'remove' }),
       });
-      if (!res.ok) throw new Error();
-      setRecords(prev => prev.map(r => r.student_id === studentId ? { ...r, check_out_time: new Date().toISOString() } : r));
-    } catch { toast.error('Check-out did not save — please try again'); }
-    finally { setProcessing(null); }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error);
+      setRecords(prev => prev.filter(x => x.student_id !== r.student_id));
+      loadAttendance();
+      toast.success(`${r.first_name} ${r.last_name} is no longer marked present`);
+    } catch (err) {
+      toast.error(err instanceof Error && err.message ? err.message : 'Could not undo — please try again');
+    } finally { setProcessing(null); }
   }
 
   async function removeEvent() {
@@ -157,8 +164,7 @@ export default function EventDetailPage() {
 
   const statChips = [
     { label: 'Present', count: present.length, color: '#16a34a' },
-    { label: 'Checked Out', count: checkedOut.length, color: '#d97706' },
-    { label: 'Not Arrived', count: notCheckedIn.length, color: '#6b7280' },
+    { label: 'Not Present', count: notCheckedIn.length, color: '#6b7280' },
   ];
 
   return (
@@ -293,9 +299,10 @@ export default function EventDetailPage() {
             </div>
             <div className="divide-y divide-outline-variant/30 max-h-96 overflow-y-auto">
               {present.length === 0
-                ? <p className="py-8 text-center text-sm text-gray-400">No one checked in yet</p>
+                ? <p className="py-8 text-center text-sm text-gray-400">No one marked present yet</p>
                 : present.map(r => (
-                  <AttendanceRow key={r.id} record={r} action="checkout" processing={processing === r.student_id} onAction={() => checkOut(r.student_id)} />
+                  <AttendanceRow key={r.id} record={r} processing={processing === r.student_id}
+                    onUndo={() => markNotPresent(r)} />
                 ))}
             </div>
           </div>
@@ -304,11 +311,11 @@ export default function EventDetailPage() {
           <div className="card overflow-hidden">
             <div className="px-5 py-3.5 border-b border-outline-variant/40 flex items-center gap-2">
               <Clock size={16} className="text-gray-400" />
-              <h2 className="font-medium text-gray-900 text-sm">Not Arrived ({notCheckedIn.length})</h2>
+              <h2 className="font-medium text-gray-900 text-sm">Not Present ({notCheckedIn.length})</h2>
             </div>
             <div className="divide-y divide-outline-variant/30 max-h-96 overflow-y-auto">
               {notCheckedIn.length === 0
-                ? <p className="py-8 text-center text-sm text-gray-400">Everyone is checked in!</p>
+                ? <p className="py-8 text-center text-sm text-gray-400">Everyone is present!</p>
                 : notCheckedIn.map(s => (
                   <div key={s.id} className="flex items-center gap-3 px-5 py-3">
                     <Avatar name={`${s.first_name} ${s.last_name}`} photoUrl={s.photo_url} size="sm" color={s.group_color} />
@@ -317,26 +324,13 @@ export default function EventDetailPage() {
                       {s.group_name && <Badge label={s.group_name} color={s.group_color} />}
                     </div>
                     <button onClick={() => checkIn(s.id)} disabled={processing === s.id} className="btn-filled px-4 py-1.5 text-xs">
-                      {processing === s.id ? <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" /> : <CalendarCheck size={13} />}
-                      Check In
+                      {processing === s.id ? <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" /> : <CheckCircle size={13} />}
+                      Mark Present
                     </button>
                   </div>
                 ))}
             </div>
           </div>
-
-          {/* Checked out */}
-          {checkedOut.length > 0 && (
-            <div className="card overflow-hidden lg:col-span-2">
-              <div className="px-5 py-3.5 border-b border-outline-variant/40 flex items-center gap-2">
-                <LogOut size={16} className="text-amber-500" />
-                <h2 className="font-medium text-gray-900 text-sm">Checked Out ({checkedOut.length})</h2>
-              </div>
-              <div className="divide-y divide-outline-variant/30">
-                {checkedOut.map(r => <AttendanceRow key={r.id} record={r} action="none" processing={false} onAction={() => {}} />)}
-              </div>
-            </div>
-          )}
         </div>
       </div>
 
@@ -366,30 +360,30 @@ function StatBreakdown({ title, rows, total }: { title: string; rows: StatSlice[
   );
 }
 
-function AttendanceRow({ record, action, processing, onAction }: {
-  record: AttendanceRecord; action: 'checkout' | 'none'; processing: boolean; onAction: () => void;
+function AttendanceRow({ record, processing, onUndo }: {
+  record: AttendanceRecord; processing: boolean; onUndo: () => void;
 }) {
   return (
     <div className="flex items-center gap-3 px-5 py-3">
       <Avatar name={`${record.first_name} ${record.last_name}`} photoUrl={record.photo_url} size="sm" color={record.group_color} />
       <div className="flex-1 min-w-0">
         <p className="text-sm font-medium text-gray-900 truncate">{record.first_name} {record.last_name}</p>
-        <p className="text-xs text-gray-400">
-          In: {record.check_in_time ? new Date(record.check_in_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
-          {record.check_out_time && ` · Out: ${new Date(record.check_out_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
-        </p>
-        {record.picked_up_by && <p className="text-xs text-emerald-600 font-medium">Picked up by {record.picked_up_by}</p>}
+        {record.check_in_time && (
+          <p className="text-xs text-gray-400">
+            Marked present {new Date(record.check_in_time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+          </p>
+        )}
       </div>
       {record.group_name && <Badge label={record.group_name} color={record.group_color} />}
-      {action === 'checkout' && (
-        <button onClick={onAction} disabled={processing} className="btn-outlined border-amber-400 text-amber-600 hover:bg-amber-50 px-3 py-1.5 text-xs">
-          {processing ? <div className="w-3 h-3 border-2 border-amber-400 border-t-transparent rounded-full animate-spin" /> : <LogOut size={12} />}
-          Check Out
-        </button>
-      )}
-      {action === 'none' && record.check_out_time && (
-        <span className="text-xs text-gray-400 bg-surface-container px-3 py-1 rounded-full">Done</span>
-      )}
+      <button onClick={onUndo} disabled={processing}
+        title="Marked present by mistake? Undo it"
+        aria-label={`Undo present for ${record.first_name} ${record.last_name}`}
+        className="btn-outlined px-3 py-1.5 text-xs flex-shrink-0">
+        {processing
+          ? <div className="w-3 h-3 border-2 border-gray-400 border-t-transparent rounded-full animate-spin" />
+          : <Undo2 size={12} />}
+        Undo
+      </button>
     </div>
   );
 }

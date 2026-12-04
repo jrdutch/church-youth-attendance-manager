@@ -133,11 +133,14 @@ export default function Navbar({ user }: NavProps) {
         <div className="flex items-center justify-between h-16">
 
           {/* ── Leading: logo + title ── */}
-          <Link href="/dashboard" className="flex items-center gap-3 flex-shrink-0">
-            <Image src="/logo.png" alt="Logo" width={36} height={36} className="rounded-full shadow-el1" />
-            <span className="font-medium text-base tracking-tight hidden lg:block select-none">
-              {APP_NAME}
-            </span>
+          <Link href="/dashboard" className="flex items-center flex-shrink-0" aria-label={APP_NAME}>
+            {/* Full lockup where there's room; the icon alone on narrow screens */}
+            <Image src="/brand/lockup-horizontal-reversed.svg" alt={APP_NAME}
+              width={764} height={128} priority unoptimized
+              className="hidden lg:block h-8 w-auto" />
+            <Image src="/brand/icon.svg" alt={APP_NAME}
+              width={120} height={120} priority unoptimized
+              className="lg:hidden h-9 w-9" />
           </Link>
 
           {/* ── Center: grouped nav ── */}

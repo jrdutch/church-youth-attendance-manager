@@ -1,24 +1,27 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState, useEffect, Suspense } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Image from 'next/image';
 import { LogIn, Eye, EyeOff } from 'lucide-react';
 import { APP_NAME } from '@/config';
+import { safeNextPath } from '@/lib/access-policy';
 
-export default function LoginPage() {
+function LoginForm() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const router = useRouter();
+  // Where middleware wanted to send them (e.g. /kiosk), same-site paths only
+  const next = safeNextPath(useSearchParams().get('next')) || '/dashboard';
 
   useEffect(() => {
     fetch('/api/auth/me').then(r => {
-      if (r.ok) router.push('/dashboard');
+      if (r.ok) router.push(next);
     });
-  }, [router]);
+  }, [router, next]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -32,7 +35,7 @@ export default function LoginPage() {
       });
       const data = await res.json();
       if (!res.ok) { setError(data.error || 'Login failed'); return; }
-      router.push(data.must_change_password ? '/account' : '/dashboard');
+      router.push(data.must_change_password ? '/account' : next);
     } catch {
       setError('Network error. Please try again.');
     } finally {
@@ -119,5 +122,13 @@ export default function LoginPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginForm />
+    </Suspense>
   );
 }

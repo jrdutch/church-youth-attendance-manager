@@ -541,6 +541,30 @@ export function deleteUser(id: number) {
 }
 
 // ─── User permissions ──────────────────────────────────────────
+/**
+ * A parent group stands for everything under it: picking "Religious Education"
+ * means Kindergarten through 7th & 8th, which is where the students actually
+ * sit. Returns the given ids plus all descendants, de-duplicated.
+ */
+export function expandGroupIds(ids: number[]): number[] {
+  if (!ids.length) return [];
+  const rows = getDb().prepare('SELECT id, parent_id FROM groups').all() as { id: number; parent_id: number | null }[];
+  const childrenOf = new Map<number, number[]>();
+  for (const r of rows) {
+    if (r.parent_id == null) continue;
+    childrenOf.set(r.parent_id, [...(childrenOf.get(r.parent_id) || []), r.id]);
+  }
+  const out = new Set<number>();
+  const queue = [...ids];
+  while (queue.length) {
+    const id = queue.shift()!;
+    if (out.has(id)) continue;   // also guards against a cycle in the data
+    out.add(id);
+    queue.push(...(childrenOf.get(id) || []));
+  }
+  return [...out];
+}
+
 export function getUserGroupAccess(userId: number) {
   return getDb().prepare(`
     SELECT uga.*, g.name as group_name, g.color as group_color
@@ -861,8 +885,10 @@ export interface RosterStudent {
 
 /** Full profile-roster data for a group (or all): every student field + medical + all contacts. */
 export function getRosterData(groupId?: number): RosterStudent[] {
-  const where = groupId ? 'AND s.group_id = ?' : '';
-  const args = groupId ? [groupId] : [];
+  // A parent group covers its classes, same as the reports do.
+  const groupIds = groupId ? expandGroupIds([groupId]) : [];
+  const where = groupIds.length ? `AND s.group_id IN (${groupIds.map(() => '?').join(',')})` : '';
+  const args = groupIds;
   const students = getDb().prepare(`
     SELECT s.id, s.first_name, s.last_name, s.grade, s.gender, s.date_of_birth,
            s.photo_url, s.school, s.shirt_size, s.enrolled_date, s.is_new_student,
@@ -956,7 +982,10 @@ export function createStudent(data: {
 
 /** Dedup helpers for Flocknote sync. */
 export function findStudentByFlocknoteId(flocknoteId: string): { id: number } | undefined {
-  return getDb().prepare('SELECT id FROM students WHERE flocknote_id = ?').get(flocknoteId) as { id: number } | undefined;
+  // Active first: a student can have an archived record carrying the same id.
+  return getDb().prepare(
+    'SELECT id FROM students WHERE flocknote_id = ? ORDER BY is_active DESC, id DESC LIMIT 1'
+  ).get(flocknoteId) as { id: number } | undefined;
 }
 
 export function findStudentByName(first: string, last: string): { id: number } | undefined {
@@ -973,14 +1002,14 @@ export function updateStudent(id: number, data: Partial<{
   sacraments_received: string; photo_release: number; parents_are_members: number;
   sacrament_prep: string;
   family_last_name: string; re_last_year: string; custody: string; limited_release: number;
-  safe_env_training: number;
+  safe_env_training: number; flocknote_id: string;
 }>) {
   const allowed = [
     'first_name', 'last_name', 'date_of_birth', 'grade', 'group_id', 'photo_url', 'notes',
     'is_active', 'is_new_student', 'enrolled_date', 'family_id',
     'gender', 'shirt_size', 'school', 'sacraments_received', 'photo_release', 'parents_are_members',
     'sacrament_prep', 'family_last_name', 're_last_year', 'custody', 'limited_release',
-    'safe_env_training',
+    'safe_env_training', 'flocknote_id',
   ];
   // When a grade is set without an explicit group in the same update, keep the
   // ministry group in sync with the grade (7/8 → "7th & 8th Grades", etc.).
@@ -1121,6 +1150,26 @@ export function checkOutStudent(studentId: number, eventId: number, checkedOutBy
   getDb().prepare(
     "UPDATE attendance SET check_out_time = datetime('now'), checked_out_by = ?, picked_up_by = ? WHERE student_id = ? AND event_id = ?"
   ).run(checkedOutBy, pickedUpBy || null, studentId, eventId);
+}
+
+export interface AttendanceRow {
+  id: number; student_id: number; event_id: number; date: string;
+  check_in_time: string | null; check_out_time: string | null; picked_up_by: string | null;
+}
+
+export function getAttendanceRecord(studentId: number, eventId: number) {
+  return getDb().prepare(
+    'SELECT id, student_id, event_id, date, check_in_time, check_out_time, picked_up_by FROM attendance WHERE student_id = ? AND event_id = ?'
+  ).get(studentId, eventId) as AttendanceRow | undefined;
+}
+
+/** Undo "present": the row goes entirely so every report stops counting the
+ *  student for that event. Returns the removed row for the audit log. */
+export function removeAttendance(studentId: number, eventId: number) {
+  const row = getAttendanceRecord(studentId, eventId);
+  if (!row) return undefined;
+  getDb().prepare('DELETE FROM attendance WHERE id = ?').run(row.id);
+  return row;
 }
 
 export function getPickupContacts(studentId: number) {
@@ -2320,36 +2369,61 @@ export interface SacramentPrepRow {
   group_name?: string;
   sacraments_received?: string;
   sacrament_prep?: string;
+  /** Whole years as of today; null when there's no usable birthdate. */
+  age: number | null;
   missing: string[];
 }
 
+export const FIRST_SACRAMENTS_MIN_AGE = 7;   // Reconciliation & First Communion
+export const CONFIRMATION_MIN_AGE = 15;
+
+function ageToday(dob?: string | null): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dob || '');
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const now = new Date();
+  let age = now.getFullYear() - y;
+  if (now.getMonth() + 1 < mo || (now.getMonth() + 1 === mo && now.getDate() < d)) age--;
+  return age >= 0 && age < 120 ? age : null;
+}
+
 /**
- * Flags students missing sacraments typically received by their grade:
+ * Students who still need a sacrament, plus everyone enrolled in a prep
+ * program (so the enrollment filters are complete). Needs are by age:
  *  - Baptism: everyone
- *  - Reconciliation & First Communion: grade 2 and up
- *  - Confirmation: grade 9 and up
+ *  - Reconciliation & First Communion: age 7 and older
+ *  - Confirmation: age 15 and older
+ * With no birthdate on file, falls back to grade (2nd+ / 9th+).
  */
 export function getSacramentPrepReport(): SacramentPrepRow[] {
   const rows = getDb().prepare(`
-    SELECT s.id, s.first_name, s.last_name, s.grade, s.sacraments_received, s.sacrament_prep,
-           g.name as group_name
+    SELECT s.id, s.first_name, s.last_name, s.grade, s.date_of_birth,
+           s.sacraments_received, s.sacrament_prep, g.name as group_name
     FROM students s LEFT JOIN groups g ON g.id = s.group_id
-    WHERE s.is_active = 1 AND s.grade IS NOT NULL AND s.grade != ''
-    ORDER BY s.grade, s.last_name
-  `).all() as (Omit<SacramentPrepRow, 'missing'>)[];
+    WHERE s.is_active = 1
+    ORDER BY s.last_name, s.first_name
+  `).all() as (Omit<SacramentPrepRow, 'missing' | 'age'> & { date_of_birth?: string })[];
 
-  return rows.map(r => {
+  return rows.map(({ date_of_birth, ...r }) => {
     const have = (r.sacraments_received || '').toLowerCase();
-    const gradeNum = r.grade === 'K' ? 0 : parseInt(r.grade || '0', 10) || 0;
+    const age = ageToday(date_of_birth);
+    const gradeNum = r.grade === 'K' ? 0 : parseInt(r.grade || '', 10);
+    const firstEligible = age !== null
+      ? age >= FIRST_SACRAMENTS_MIN_AGE
+      : !Number.isNaN(gradeNum) && gradeNum >= 2;
+    const confEligible = age !== null
+      ? age >= CONFIRMATION_MIN_AGE
+      : !Number.isNaN(gradeNum) && gradeNum >= 9;
+
     const missing: string[] = [];
     if (!have.includes('baptism')) missing.push('Baptism');
-    if (gradeNum >= 2) {
+    if (firstEligible) {
       if (!have.includes('reconciliation')) missing.push('Reconciliation');
       if (!have.includes('first communion')) missing.push('First Communion');
     }
-    if (gradeNum >= 9 && !have.includes('confirmation')) missing.push('Confirmation');
-    return { ...r, missing };
-  }).filter(r => r.missing.length > 0);
+    if (confEligible && !have.includes('confirmation')) missing.push('Confirmation');
+    return { ...r, sacrament_prep: r.sacrament_prep || undefined, age, missing };
+  }).filter(r => r.missing.length > 0 || !!r.sacrament_prep);
 }
 
 // ─── Sacramental prep attendance alerts ────────────────────────

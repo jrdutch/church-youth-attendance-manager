@@ -3,6 +3,7 @@
 import { useEffect, useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Printer, ArrowLeft, AlertTriangle } from 'lucide-react';
+import { medicalValue } from '@/lib/medical';
 import Link from 'next/link';
 
 interface Student {
@@ -60,9 +61,29 @@ interface RosterStudent {
 
 const CUSTODY_LABELS: Record<string, string> = { both: 'Both parents', one: 'One parent', guardian: 'Legal guardian' };
 const RE_LAST_YEAR_LABELS: Record<string, string> = { yes: 'Yes', no: 'No', new: 'New — first year' };
-interface Group { id: number; name: string; }
+interface Group { id: number; name: string; parent_id?: number | null; }
 
 type PrintType = 'profiles' | 'roster' | 'signin';
+type PaperSize = 'letter' | 'tabloid';
+type Orientation = 'portrait' | 'landscape';
+
+// Exact dimensions, not the CSS names: browsers disagree on whether "tabloid"
+// and "ledger" mean 11x17 or 17x11.
+const PAPER_INCHES: Record<PaperSize, [number, number]> = {
+  letter: [8.5, 11],
+  tabloid: [11, 17],
+};
+
+function pageSizeCss(paper: PaperSize, orientation: Orientation): string {
+  const [w, h] = PAPER_INCHES[paper];
+  return orientation === 'landscape' ? `${h}in ${w}in` : `${w}in ${h}in`;
+}
+
+/** Columns that comfortably fit across the page when left on "auto". */
+function autoColumns(paper: PaperSize, orientation: Orientation): number {
+  if (paper === 'tabloid') return orientation === 'landscape' ? 4 : 3;
+  return orientation === 'landscape' ? 3 : 2;
+}
 
 function age(dob?: string): string {
   if (!dob) return '';
@@ -95,6 +116,11 @@ function PrintSheet() {
   const [groupId, setGroupId] = useState(initialGroup);
   const [contacts, setContacts] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState(true);
+  // Profile-sheet page setup. 11x17 landscape by default — it fits the most
+  // students per sheet, so catechists carry fewer pages.
+  const [paper, setPaper] = useState<PaperSize>('tabloid');
+  const [orientation, setOrientation] = useState<Orientation>('landscape');
+  const [columns, setColumns] = useState<'auto' | '2' | '3' | '4' | '5'>('auto');
 
   useEffect(() => {
     Promise.all([
@@ -120,7 +146,8 @@ function PrintSheet() {
     let cancelled = false;
     (async () => {
       const map: Record<number, string> = {};
-      const vis = students.filter(s => !groupId || s.group_id === Number(groupId));
+      const vis = students.filter(s => !groupId || s.group_id === Number(groupId) || (s.group_id != null
+        && groups.some(g => g.id === s.group_id && g.parent_id === Number(groupId))));
       await Promise.all(vis.map(async s => {
         try {
           const res = await fetch(`/api/students/${s.id}/contacts`);
@@ -134,13 +161,31 @@ function PrintSheet() {
       if (!cancelled) setContacts(map);
     })();
     return () => { cancelled = true; };
-  }, [type, students, groupId]);
+  }, [type, students, groupId, groups]);
+
+  // Picking a parent group ("Religious Education") includes its classes.
+  const selectedGroupIds = (() => {
+    if (!groupId) return null;
+    const out = new Set<number>([Number(groupId)]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const g of groups) {
+        if (g.parent_id != null && out.has(g.parent_id) && !out.has(g.id)) { out.add(g.id); added = true; }
+      }
+    }
+    return out;
+  })();
+  const inSelection = (gid?: number) => !selectedGroupIds || (gid != null && selectedGroupIds.has(gid));
 
   const visible = students
-    .filter(s => !groupId || s.group_id === Number(groupId))
+    .filter(s => inSelection(s.group_id))
     .sort((a, b) => a.last_name.localeCompare(b.last_name));
   const groupName = groupId ? groups.find(g => g.id === Number(groupId))?.name : 'All Groups';
   const today = new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const cols = columns === 'auto' ? autoColumns(paper, orientation) : Number(columns);
+  // Packing 4+ across leaves less room, so tighten the type and padding.
+  const compact = cols >= 4;
 
   return (
     <div className="min-h-screen bg-white text-gray-900">
@@ -153,21 +198,53 @@ function PrintSheet() {
           className="px-4 py-2 border border-gray-300 rounded-lg text-sm bg-white">
           <option value="profiles">Class Profile Sheet (medical &amp; contacts)</option>
           <option value="roster">Roster (with contacts)</option>
-          <option value="signin">Blank Sign-In Sheet</option>
+          <option value="signin">Attendance Sheet</option>
         </select>
         <select value={groupId} onChange={e => setGroupId(e.target.value)}
           className="px-4 py-2 border border-gray-300 rounded-lg text-sm bg-white">
           <option value="">All Groups</option>
           {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
         </select>
+        {type === 'profiles' && (
+          <>
+            <select value={paper} onChange={e => setPaper(e.target.value as PaperSize)}
+              className="px-4 py-2 border border-gray-300 rounded-lg text-sm bg-white" aria-label="Paper size">
+              <option value="tabloid">11 × 17 (tabloid)</option>
+              <option value="letter">8.5 × 11 (letter)</option>
+            </select>
+            <select value={orientation} onChange={e => setOrientation(e.target.value as Orientation)}
+              className="px-4 py-2 border border-gray-300 rounded-lg text-sm bg-white" aria-label="Orientation">
+              <option value="landscape">Landscape</option>
+              <option value="portrait">Portrait</option>
+            </select>
+            <select value={columns} onChange={e => setColumns(e.target.value as typeof columns)}
+              className="px-4 py-2 border border-gray-300 rounded-lg text-sm bg-white" aria-label="Columns across">
+              <option value="auto">Auto ({autoColumns(paper, orientation)} across)</option>
+              {['2', '3', '4', '5'].map(n => <option key={n} value={n}>{n} across</option>)}
+            </select>
+          </>
+        )}
         <button onClick={() => window.print()} className="btn-filled ml-auto">
           <Printer size={16} /> Print
         </button>
       </div>
 
+      {type === 'profiles' && (
+        <>
+          {/* Drives the printer's paper size and orientation */}
+          <style>{`@page { size: ${pageSizeCss(paper, orientation)}; margin: 0.3in; }`}</style>
+          <p className="print:hidden px-6 pt-3 text-xs text-gray-500">
+            Set your printer to <strong>{paper === 'tabloid' ? '11 × 17 / Tabloid' : 'Letter'}</strong>{' '}
+            {orientation}. In the print dialog, leave scaling at 100% and turn on background graphics
+            so the medical boxes print in colour.
+          </p>
+        </>
+      )}
+
       {/* ── Profile Sheet ─────────────────────────────────────── */}
       {type === 'profiles' ? (
-        <div className="max-w-4xl mx-auto px-8 py-8 print:px-0 print:py-0">
+        <div className="mx-auto px-8 py-8 print:px-0 print:py-0 print:max-w-none"
+          style={{ maxWidth: paper === 'tabloid' ? '96rem' : '56rem' }}>
           <div className="mb-5 border-b-[3px] border-gold-400 pb-3 flex items-end justify-between">
             <div>
               <h1 className="text-2xl font-bold text-primary-700">Class Profile Sheet</h1>
@@ -183,18 +260,21 @@ function PrintSheet() {
           ) : roster.length === 0 ? (
             <p className="text-gray-400 text-sm">No students in this group.</p>
           ) : (
-            <div className="grid grid-cols-2 gap-3 print:gap-2">
+            <div className="grid gap-3 print:gap-2"
+              style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
               {roster.map(s => {
                 const fmt = (d?: string) => d ? new Date(d + 'T00:00:00').toLocaleDateString() : '';
+                // "None" answers are skipped — the red box is for real alerts only
+                const med = (v?: string) => medicalValue(v);
                 const medical = [
-                  s.allergies && `Allergies: ${s.allergies}`,
-                  s.food_allergies && `Food allergies: ${s.food_allergies}`,
-                  s.conditions && `Conditions: ${s.conditions}`,
-                  s.medications && `Meds: ${s.medications}`,
-                  s.special_needs && `Special needs: ${s.special_needs}`,
+                  med(s.allergies) && `Allergies: ${med(s.allergies)}`,
+                  med(s.food_allergies) && `Food allergies: ${med(s.food_allergies)}`,
+                  med(s.conditions) && `Conditions: ${med(s.conditions)}`,
+                  med(s.medications) && `Meds: ${med(s.medications)}`,
+                  med(s.special_needs) && `Special needs: ${med(s.special_needs)}`,
                   (s.doctor_name || s.doctor_phone) && `Doctor: ${[s.doctor_name, s.doctor_phone].filter(Boolean).join(' · ')}`,
                   s.insurance_info && `Insurance: ${s.insurance_info}`,
-                  s.medical_notes && `Note: ${s.medical_notes}`,
+                  med(s.medical_notes) && `Note: ${med(s.medical_notes)}`,
                 ].filter(Boolean) as string[];
                 const hasFlag = medical.length > 0;
 
@@ -219,17 +299,19 @@ function PrintSheet() {
 
                 return (
                   <div key={s.id}
-                    className="border-2 border-primary-300 rounded-lg overflow-hidden break-inside-avoid text-[10px] leading-snug print-color">
+                    className={`border-2 border-primary-300 rounded-lg overflow-hidden break-inside-avoid leading-snug print-color ${
+                      compact ? 'text-[9px]' : 'text-[10px]'}`}>
                     {/* Header: colored name band */}
-                    <div className="flex items-baseline justify-between gap-2 px-3 py-1.5 bg-primary-100 border-b border-primary-300 print-color">
-                      <span className="font-bold text-sm text-primary-900">{s.first_name} {s.last_name}</span>
+                    <div className={`flex items-baseline justify-between gap-2 bg-primary-100 border-b border-primary-300 print-color ${
+                      compact ? 'px-2 py-1' : 'px-3 py-1.5'}`}>
+                      <span className={`font-bold text-primary-900 ${compact ? 'text-[11px]' : 'text-sm'}`}>{s.first_name} {s.last_name}</span>
                       <span className="text-primary-700 whitespace-nowrap font-medium text-[11px]">
                         {s.grade ? (s.grade === 'K' ? 'Kind.' : `Gr ${s.grade}`) : ''}
                         {s.group_name ? ` · ${s.group_name}` : ''}
                       </span>
                     </div>
 
-                    <div className="p-3 space-y-2">
+                    <div className={compact ? 'p-2 space-y-1.5' : 'p-3 space-y-2'}>
                       {/* Limited-release safety flag */}
                       {s.limited_release === 1 && (
                         <div className="bg-amber-50 border border-amber-300 rounded px-2 py-1 font-semibold text-amber-800 flex items-center gap-1 print-color">
@@ -315,71 +397,77 @@ function PrintSheet() {
           {loading ? (
             <p className="text-gray-400 text-sm">Loading…</p>
           ) : (
-            <>
-              <div className="mb-6 border-b-[3px] border-gold-400 pb-3">
-                <h1 className="text-2xl font-bold text-primary-700">
-                  {type === 'roster' ? 'Student Roster' : 'Attendance Sign-In Sheet'}
-                </h1>
-                <p className="text-sm text-gray-600 mt-1">
-                  {groupName} · {visible.length} students
-                  {type === 'signin' ? ` · Date: ${today}` : ` · Printed ${today}`}
-                </p>
-              </div>
+            type === 'signin' ? (
+              /* Attendance Sheet — class, date, names with grade, Present / Absent */
+              <>
+                <div className="mb-6 border-b-[3px] border-gold-400 pb-3 flex items-end justify-between gap-4">
+                  <div>
+                    <h1 className="text-2xl font-bold text-primary-700">Attendance Sheet</h1>
+                    <p className="text-sm text-gray-600 mt-1">
+                      {groupName} · Date: {today}
+                    </p>
+                  </div>
+                  <p className="text-sm text-gray-700 whitespace-nowrap">
+                    <strong className="text-lg text-primary-700">{visible.length}</strong> students in class
+                  </p>
+                </div>
 
-              <table className="w-full text-sm border-collapse">
-                <thead>
-                  <tr className="border-b-2 border-gray-800 text-left">
-                    <th className="py-2 pr-3 w-8">#</th>
-                    <th className="py-2 pr-4">Name</th>
-                    <th className="py-2 pr-4 w-16">Grade</th>
-                    {type === 'roster' ? (
+                <table className="w-full text-sm border-collapse">
+                  <thead>
+                    <tr className="border-b-2 border-gray-800 text-left">
+                      <th className="py-2 pr-4">Name</th>
+                      <th className="py-2 pr-4 w-20">Grade</th>
+                      <th className="py-2 w-24 text-center">Present</th>
+                      <th className="py-2 w-24 text-center">Absent</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visible.map(s => (
+                      <tr key={s.id} className="border-b border-gray-300">
+                        <td className="py-2.5 pr-4 font-medium">{s.last_name}, {s.first_name}</td>
+                        <td className="py-2.5 pr-4">{s.grade === 'K' ? 'K' : s.grade || '—'}</td>
+                        <td className="py-2.5 border-l border-gray-300">
+                          <span className="block w-4 h-4 mx-auto border-2 border-gray-500 rounded-sm" />
+                        </td>
+                        <td className="py-2.5 border-l border-gray-300">
+                          <span className="block w-4 h-4 mx-auto border-2 border-gray-500 rounded-sm" />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            ) : (
+              <>
+                <div className="mb-6 border-b-[3px] border-gold-400 pb-3">
+                  <h1 className="text-2xl font-bold text-primary-700">Student Roster</h1>
+                  <p className="text-sm text-gray-600 mt-1">
+                    {groupName} · {visible.length} students · Printed {today}
+                  </p>
+                </div>
+
+                <table className="w-full text-sm border-collapse">
+                  <thead>
+                    <tr className="border-b-2 border-gray-800 text-left">
+                      <th className="py-2 pr-3 w-8">#</th>
+                      <th className="py-2 pr-4">Name</th>
+                      <th className="py-2 pr-4 w-16">Grade</th>
                       <th className="py-2">Emergency Contact</th>
-                    ) : (
-                      <>
-                        <th className="py-2 pr-4 w-28">Time In</th>
-                        <th className="py-2 pr-4 w-28">Time Out</th>
-                        <th className="py-2">Picked Up By</th>
-                      </>
-                    )}
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.map((s, i) => (
-                    <tr key={s.id} className="border-b border-gray-300">
-                      <td className="py-2.5 pr-3 text-gray-400">{i + 1}</td>
-                      <td className="py-2.5 pr-4 font-medium">{s.last_name}, {s.first_name}</td>
-                      <td className="py-2.5 pr-4">{s.grade === 'K' ? 'K' : s.grade || '—'}</td>
-                      {type === 'roster' ? (
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visible.map((s, i) => (
+                      <tr key={s.id} className="border-b border-gray-300">
+                        <td className="py-2.5 pr-3 text-gray-400">{i + 1}</td>
+                        <td className="py-2.5 pr-4 font-medium">{s.last_name}, {s.first_name}</td>
+                        <td className="py-2.5 pr-4">{s.grade === 'K' ? 'K' : s.grade || '—'}</td>
                         <td className="py-2.5 text-gray-700">{contacts[s.id] || '—'}</td>
-                      ) : (
-                        <>
-                          <td className="py-2.5 pr-4 border-l border-gray-200 pl-2">&nbsp;</td>
-                          <td className="py-2.5 pr-4 border-l border-gray-200 pl-2">&nbsp;</td>
-                          <td className="py-2.5 border-l border-gray-200 pl-2">&nbsp;</td>
-                        </>
-                      )}
-                    </tr>
-                  ))}
-                  {type === 'signin' && Array.from({ length: 5 }).map((_, i) => (
-                    <tr key={`blank-${i}`} className="border-b border-gray-300">
-                      <td className="py-2.5 pr-3 text-gray-400">{visible.length + i + 1}</td>
-                      <td className="py-2.5 pr-4 text-gray-300 italic">Guest</td>
-                      <td className="py-2.5 pr-4">&nbsp;</td>
-                      <td className="py-2.5 pr-4 border-l border-gray-200 pl-2">&nbsp;</td>
-                      <td className="py-2.5 pr-4 border-l border-gray-200 pl-2">&nbsp;</td>
-                      <td className="py-2.5 border-l border-gray-200 pl-2">&nbsp;</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-
-              {type === 'signin' && (
-                <p className="text-xs text-gray-500 mt-6">
-                  Leader signature: ______________________________ &nbsp;&nbsp;
-                  Enter these into the app later from the Attendance page.
-                </p>
-              )}
-            </>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )
           )}
         </div>
       )}

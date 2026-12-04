@@ -82,7 +82,7 @@ export default function ReportsPage() {
               <Printer size={16} /> Print Roster
             </Link>
             <Link href="/print?type=signin" className="btn-outlined flex items-center gap-2 text-sm px-4 py-2">
-              <Printer size={16} /> Sign-In Sheet
+              <Printer size={16} /> Attendance Sheet
             </Link>
             <Link href="/reports/sacraments" className="btn-outlined flex items-center gap-2 text-sm px-4 py-2">
               <Church size={16} /> Sacrament Prep

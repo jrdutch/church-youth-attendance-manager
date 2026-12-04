@@ -25,11 +25,6 @@ interface Group {
   parent_id?: number;
 }
 
-interface MedicalAlert {
-  allergies?: string;
-  conditions?: string;
-}
-
 interface OfflineQueueItem {
   student_id: number;
   event_id: number;
@@ -105,8 +100,6 @@ export default function KioskPage() {
   const [offlineCount, setOfflineCount] = useState(0);
 
   // Medical alert modal state
-  const [medicalAlertStudent, setMedicalAlertStudent] = useState<Student | null>(null);
-  const [pendingMedicalAlert, setPendingMedicalAlert] = useState<MedicalAlert | null>(null);
 
   // Guest check-in state
   const [guestModalOpen, setGuestModalOpen] = useState(false);
@@ -115,13 +108,12 @@ export default function KioskPage() {
   const [guestError, setGuestError] = useState('');
   const [guestResult, setGuestResult] = useState<GuestResult | null>(null);
 
-  // Check-out / pickup state
-  const [checkoutStudent, setCheckoutStudent] = useState<Student | null>(null);
-  const [pickupContacts, setPickupContacts] = useState<{ first_name: string; last_name: string; relationship: string }[]>([]);
-  const [pickupOther, setPickupOther] = useState('');
-  const [checkoutBusy, setCheckoutBusy] = useState(false);
-  const [checkoutError, setCheckoutError] = useState('');
-  const [checkoutDone, setCheckoutDone] = useState<Student | null>(null);
+  // Undo-present state — tapping a student who's already present asks first,
+  // so a double tap can't quietly un-mark someone.
+  const [undoStudent, setUndoStudent] = useState<Student | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [undoError, setUndoError] = useState('');
+  const [undoDone, setUndoDone] = useState<Student | null>(null);
 
   // Service point lookup state
   const [pointsModalOpen, setPointsModalOpen] = useState(false);
@@ -190,7 +182,7 @@ export default function KioskPage() {
     fetch(`/api/attendance?event_id=${activeEvent.id}`).then(r => r.json()).then(att => {
       setCheckedIn(new Set<number>(
         Array.isArray(att)
-          ? att.filter((a: { check_in_time?: string; check_out_time?: string }) => a.check_in_time && !a.check_out_time)
+          ? att.filter((a: { check_in_time?: string }) => a.check_in_time)
                .map((a: { student_id: number }) => a.student_id)
           : []
       ));
@@ -214,7 +206,8 @@ export default function KioskPage() {
   // Auto-dismiss regular success screen
   useEffect(() => {
     if (checkInState === 'success' || checkInState === 'already') {
-      const t = setTimeout(() => { setCheckInState('idle'); setLastCheckedIn(null); setSearch(''); }, 3000);
+      // Short on purpose — students queue up behind each other on a Sunday.
+      const t = setTimeout(dismissSplash, 1200);
       return () => clearTimeout(t);
     }
   }, [checkInState]);
@@ -228,13 +221,20 @@ export default function KioskPage() {
     }
   }, [guestResult]);
 
-  // Auto-dismiss check-out success screen
+  // Auto-dismiss the "no longer present" screen
   useEffect(() => {
-    if (checkoutDone) {
-      const t = setTimeout(() => setCheckoutDone(null), 3000);
+    if (undoDone) {
+      const t = setTimeout(() => setUndoDone(null), 2500);
       return () => clearTimeout(t);
     }
-  }, [checkoutDone]);
+  }, [undoDone]);
+
+  /** Clear the confirmation and hand the kiosk to the next student. */
+  function dismissSplash() {
+    setCheckInState('idle');
+    setLastCheckedIn(null);
+    setSearch('');
+  }
 
   // ── Regular student check-in ──────────────────────────────────
   async function performCheckIn(student: Student) {
@@ -268,63 +268,56 @@ export default function KioskPage() {
     if (checkInState !== 'idle') return;
     if (!activeEvent) return; // no event selected — nothing to check into
 
-    // Already checked in → offer check-out with pickup tracking
+    // Already present → confirm before undoing
     if (checkedIn.has(student.id)) {
-      setCheckoutStudent(student);
-      setPickupOther('');
-      setCheckoutError('');
-      setPickupContacts([]);
-      try {
-        const res = await fetch(`/api/attendance/checkout?pickup_list=1&student_id=${student.id}`);
-        if (res.ok) {
-          const data = await res.json();
-          setPickupContacts(Array.isArray(data.contacts) ? data.contacts : []);
-        }
-      } catch { /* show manual entry only */ }
+      setUndoError('');
+      setUndoStudent(student);
       return;
     }
 
-    try {
-      const res = await fetch(`/api/attendance/checkin?kiosk_preview=1&student_id=${student.id}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.has_alert && data.medical_alert) {
-          setMedicalAlertStudent(student);
-          setPendingMedicalAlert(data.medical_alert);
-          return;
-        }
-      }
-    } catch { /* proceed */ }
     await performCheckIn(student);
   }
 
-  async function performCheckOut(pickedUpBy: string) {
-    if (!checkoutStudent) return;
-    setCheckoutBusy(true);
-    setCheckoutError('');
+  async function performUndoPresent() {
+    if (!undoStudent || !activeEvent) return;
+    const student = undoStudent;
+    const markUndone = () => {
+      setCheckedIn(prev => { const next = new Set(prev); next.delete(student.id); return next; });
+      setUndoDone(student);
+      setUndoStudent(null);
+    };
+
+    // Marked present while offline and not yet synced? Just drop it from the
+    // queue — otherwise it would re-mark them present when the connection returns.
+    const queue = getOfflineQueue();
+    const remaining = queue.filter(q => !(q.student_id === student.id && q.event_id === activeEvent.id));
+    if (remaining.length !== queue.length) {
+      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remaining));
+      updateOfflineCount();
+      markUndone();
+      return;
+    }
+
+    setUndoBusy(true);
+    setUndoError('');
     try {
-      const res = await fetch('/api/attendance/checkout', {
+      const res = await fetch('/api/attendance/correct', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          student_id: checkoutStudent.id,
-          event_id: activeEvent?.id,
-          kiosk_mode: true,
-          picked_up_by: pickedUpBy,
+          student_id: student.id, event_id: activeEvent.id, action: 'remove', kiosk_mode: true,
         }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        setCheckoutError(data.error || 'Could not check out — please find a leader');
+        setUndoError(data.error || 'Could not undo — please find a leader');
         return;
       }
-      setCheckedIn(prev => { const next = new Set(prev); next.delete(checkoutStudent.id); return next; });
-      setCheckoutDone(checkoutStudent);
-      setCheckoutStudent(null);
+      markUndone();
     } catch {
-      setCheckoutError('No connection — please find a leader to check out');
+      setUndoError('No connection — please find a leader');
     } finally {
-      setCheckoutBusy(false);
+      setUndoBusy(false);
     }
   }
 
@@ -428,14 +421,6 @@ export default function KioskPage() {
     } finally {
       setPointsBusy(false);
     }
-  }
-
-  function confirmMedicalCheckIn() {
-    if (!medicalAlertStudent) return;
-    const student = medicalAlertStudent;
-    setMedicalAlertStudent(null);
-    setPendingMedicalAlert(null);
-    performCheckIn(student);
   }
 
   // ── Guest check-in ────────────────────────────────────────────
@@ -550,10 +535,15 @@ export default function KioskPage() {
   }
 
   // ── Regular check-in success/already screen ───────────────────
-  if (checkInState === 'success' || checkInState === 'already') {
+  // Drawn over the kiosk rather than replacing it: the roster stays mounted,
+  // so the next student can tap the moment this clears.
+  const showSplash = checkInState === 'success' || checkInState === 'already';
+  const splash = showSplash ? (() => {
     const success = checkInState === 'success';
     return (
-      <div className={`min-h-screen flex flex-col items-center justify-center p-8
+      <div
+        onClick={dismissSplash}
+        className={`fixed inset-0 z-[60] flex flex-col items-center justify-center p-8 cursor-pointer
         ${success ? 'bg-gradient-to-br from-primary-700 to-primary-900' : 'bg-gradient-to-br from-amber-600 to-amber-800'}`}>
         <div className="text-center">
           <div className={`w-36 h-36 rounded-full flex items-center justify-center mx-auto mb-6 shadow-el4
@@ -589,14 +579,16 @@ export default function KioskPage() {
               <WifiOff size={14} /> {offlineCount} check-in(s) queued offline
             </p>
           )}
+          <p className="text-white/40 mt-8 text-sm">Tap anywhere for the next person</p>
         </div>
       </div>
     );
-  }
+  })() : null;
 
   // ── Main kiosk screen ──────────────────────────────────────────
   return (
     <div className="min-h-screen bg-gray-950 flex flex-col">
+      {splash}
 
       {/* MD3 Top App Bar */}
       <header className="bg-primary-700 shadow-el3">
@@ -756,7 +748,7 @@ export default function KioskPage() {
                         {s.group_name.split(' ')[0]}
                       </span>
                     )}
-                    {isIn && <p className="text-sm text-green-500 mt-1 font-medium">✓ In · tap to check out</p>}
+                    {isIn && <p className="text-sm text-green-500 mt-1 font-medium">✓ Present</p>}
                   </button>
                 );
               })}
@@ -788,51 +780,6 @@ export default function KioskPage() {
         </div>
       </footer>
 
-      {/* ── Medical Alert Modal ─────────────────────────────────── */}
-      {medicalAlertStudent && pendingMedicalAlert && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70">
-          <div className="bg-white rounded-3xl shadow-el4 max-w-md w-full p-6">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-12 h-12 rounded-full bg-red-100 flex items-center justify-center flex-shrink-0">
-                <AlertTriangle size={24} className="text-red-600" />
-              </div>
-              <div>
-                <h2 className="text-lg font-semibold text-gray-900">Medical Alert</h2>
-                <p className="text-sm text-gray-500">{medicalAlertStudent.first_name} {medicalAlertStudent.last_name}</p>
-              </div>
-            </div>
-            {pendingMedicalAlert.allergies && (
-              <div className="mb-3 p-3 bg-red-50 rounded-2xl">
-                <p className="text-xs font-semibold text-red-700 uppercase tracking-wide mb-1">Allergies</p>
-                <p className="text-sm text-red-800">{pendingMedicalAlert.allergies}</p>
-              </div>
-            )}
-            {pendingMedicalAlert.conditions && (
-              <div className="mb-3 p-3 bg-amber-50 rounded-2xl">
-                <p className="text-xs font-semibold text-amber-700 uppercase tracking-wide mb-1">Medical Conditions</p>
-                <p className="text-sm text-amber-800">{pendingMedicalAlert.conditions}</p>
-              </div>
-            )}
-            <p className="text-sm text-gray-500 mt-4 mb-5">
-              Please ensure staff are aware of this student&apos;s medical information before proceeding.
-            </p>
-            <div className="flex gap-3">
-              <button
-                onClick={() => { setMedicalAlertStudent(null); setPendingMedicalAlert(null); }}
-                className="flex-1 px-4 py-4 min-h-[52px] border-2 border-gray-300 rounded-2xl text-base font-medium text-gray-700 hover:bg-gray-50 active:scale-95 transition-all"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={confirmMedicalCheckIn}
-                className="flex-1 px-4 py-4 min-h-[52px] bg-primary-600 text-white rounded-2xl text-base font-semibold hover:bg-primary-700 active:scale-95 transition-all"
-              >
-                Confirm Check-In
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ── Guest Check-In Modal ────────────────────────────────── */}
       {guestModalOpen && (
@@ -934,90 +881,55 @@ export default function KioskPage() {
         </div>
       )}
 
-      {/* ── Check-Out / Pickup Modal ────────────────────────────── */}
-      {checkoutStudent && (
+      {/* ── Undo Present — confirm ─────────────────────────────── */}
+      {undoStudent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70">
           <div className="bg-white rounded-3xl shadow-el4 max-w-md w-full p-6">
             <div className="text-center mb-5">
               <h2 className="text-xl font-bold text-gray-900">
-                Check out {checkoutStudent.first_name}?
+                {undoStudent.first_name} {undoStudent.last_name} is already present
               </h2>
-              <p className="text-sm text-gray-500 mt-1">Who is picking up today?</p>
+              <p className="text-sm text-gray-500 mt-1">
+                Tapped by mistake? You can take the present mark off.
+              </p>
             </div>
 
-            {checkoutError && (
+            {undoError && (
               <div className="flex items-center gap-2 px-4 py-3 mb-4 bg-red-50 text-red-700 rounded-2xl text-sm border border-red-200">
                 <AlertTriangle size={15} className="flex-shrink-0" />
-                {checkoutError}
+                {undoError}
               </div>
             )}
 
-            <div className="space-y-2 max-h-64 overflow-y-auto">
-              {pickupContacts.map((c, i) => (
-                <button
-                  key={i}
-                  disabled={checkoutBusy}
-                  onClick={() => performCheckOut(`${c.first_name} ${c.last_name}`)}
-                  className="w-full flex items-center gap-3 px-5 py-4 min-h-[56px] rounded-2xl border-2 border-gray-200 hover:border-primary-500 hover:bg-primary-50 active:scale-[0.98] transition-all text-left"
-                >
-                  <div className="w-10 h-10 rounded-full bg-primary-100 flex items-center justify-center text-primary-700 text-sm font-semibold flex-shrink-0">
-                    {c.first_name[0]}{c.last_name[0] || ''}
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-900">{c.first_name} {c.last_name}</p>
-                    <p className="text-xs text-gray-400 capitalize">{c.relationship} · authorized</p>
-                  </div>
-                </button>
-              ))}
-              {pickupContacts.length === 0 && (
-                <p className="text-sm text-gray-400 text-center py-3">
-                  No authorized adults on file — enter the name below
-                </p>
-              )}
+            <div className="space-y-2">
+              {/* The safe choice is the big, obvious one */}
+              <button
+                onClick={() => setUndoStudent(null)}
+                disabled={undoBusy}
+                className="w-full px-4 py-4 min-h-[56px] rounded-2xl bg-primary-600 hover:bg-primary-700 text-white text-lg font-semibold active:scale-95 transition-all"
+              >
+                Keep {undoStudent.first_name} present
+              </button>
+              <button
+                onClick={performUndoPresent}
+                disabled={undoBusy}
+                className="w-full px-4 py-3.5 min-h-[52px] rounded-2xl border-2 border-red-200 text-red-700 hover:bg-red-50 text-base font-medium active:scale-95 transition-all disabled:opacity-50"
+              >
+                {undoBusy ? 'Undoing…' : 'Undo — not present'}
+              </button>
             </div>
-
-            {/* Someone else */}
-            <div className="mt-4 pt-4 border-t border-gray-100">
-              <label className="block text-xs font-medium text-gray-500 mb-1.5">Someone else (full name)</label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={pickupOther}
-                  onChange={e => setPickupOther(e.target.value)}
-                  placeholder="Adult's full name"
-                  className="flex-1 px-4 py-3 min-h-[52px] rounded-2xl border-2 border-gray-200 text-gray-900 text-base focus:border-primary-500 focus:outline-none transition-colors"
-                />
-                <button
-                  disabled={checkoutBusy || !pickupOther.trim()}
-                  onClick={() => performCheckOut(pickupOther)}
-                  className="px-5 py-3 min-h-[52px] rounded-2xl bg-primary-600 hover:bg-primary-700 disabled:opacity-40 text-white text-base font-semibold transition-all active:scale-95"
-                >
-                  {checkoutBusy ? '…' : 'OK'}
-                </button>
-              </div>
-            </div>
-
-            <button
-              onClick={() => setCheckoutStudent(null)}
-              className="w-full mt-4 px-4 py-3.5 min-h-[52px] border-2 border-gray-200 rounded-2xl text-base font-medium text-gray-600 hover:bg-gray-50 active:scale-95 transition-all"
-            >
-              Cancel
-            </button>
           </div>
         </div>
       )}
 
-      {/* ── Check-Out Success Screen ────────────────────────────── */}
-      {checkoutDone && (
+      {/* ── Undo Present — done ────────────────────────────────── */}
+      {undoDone && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-primary-950/95">
           <div className="text-center px-6">
-            <div className="w-24 h-24 rounded-full bg-primary-500 flex items-center justify-center mx-auto mb-6 shadow-el3">
-              <CheckCircle size={48} className="text-white" />
-            </div>
-            <h2 className="text-4xl font-bold text-white">
-              Goodbye, {checkoutDone.first_name}!
+            <h2 className="text-3xl font-bold text-white">
+              {undoDone.first_name} {undoDone.last_name}
             </h2>
-            <p className="text-xl text-primary-200 mt-3">Checked out — see you next time! 👋</p>
+            <p className="text-xl text-primary-200 mt-3">is no longer marked present</p>
           </div>
         </div>
       )}

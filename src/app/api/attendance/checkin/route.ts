@@ -1,34 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionFromRequest } from '@/lib/auth';
-import { checkInStudent, isCheckedIn, getStudentById, userGroupPermissions, getMedicalInfo, addAuditLog } from '@/lib/db';
+import { checkInStudent, isCheckedIn, getStudentById, userGroupPermissions, addAuditLog } from '@/lib/db';
 
-// Kiosk medical preview: GET /api/attendance/checkin?student_id=X&kiosk_preview=1
-// Returns medical alert info without checking in (no auth required for kiosk)
-export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const kioskPreview = searchParams.get('kiosk_preview') === '1';
-  const studentId = searchParams.get('student_id');
-
-  if (!kioskPreview || !studentId) {
-    return NextResponse.json({ error: 'Bad request' }, { status: 400 });
-  }
-
-  const student = getStudentById(Number(studentId));
-  if (!student) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-
-  const medical = getMedicalInfo(Number(studentId));
-  const hasAlert = !!(medical?.allergies?.trim() || medical?.conditions?.trim());
-
-  return NextResponse.json({
-    has_alert: hasAlert,
-    ...(hasAlert ? {
-      medical_alert: {
-        allergies: medical?.allergies,
-        conditions: medical?.conditions,
-      }
-    } : {}),
-  });
-}
+// No GET handler by design. This route is reachable without a session so the
+// kiosk tablet can check students in; it must never hand out student details.
+// Medical information lives behind sign-in: the student's profile and the
+// printed Class Profile Sheet, where only leaders see it.
 
 export async function POST(req: NextRequest) {
   const session = await getSessionFromRequest(req);
@@ -73,16 +50,7 @@ export async function POST(req: NextRequest) {
 
   const alreadyIn = isCheckedIn(Number(student_id), Number(event_id));
 
-  // Include medical alert info for kiosk to use
-  const medical = getMedicalInfo(Number(student_id));
-  const hasAlert = !!(medical?.allergies?.trim() || medical?.conditions?.trim());
-  const medicalAlert = hasAlert
-    ? { allergies: medical?.allergies, conditions: medical?.conditions }
-    : undefined;
-
-  return NextResponse.json({
-    ok: true,
-    already_checked_in: alreadyIn,
-    ...(medicalAlert ? { medical_alert: medicalAlert } : {}),
-  });
+  // Deliberately no medical details in the response: students check themselves
+  // in at the kiosk, in front of whoever is standing behind them.
+  return NextResponse.json({ ok: true, already_checked_in: alreadyIn });
 }

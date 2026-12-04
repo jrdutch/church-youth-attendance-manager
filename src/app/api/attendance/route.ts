@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionFromRequest } from '@/lib/auth';
-import { getAttendanceByDate, getAttendanceByEvent, getAttendanceStats, getStudentAttendance, getUserGroupAccess, getAttendanceTrend } from '@/lib/db';
+import { getAttendanceByDate, getAttendanceByEvent, getAttendanceStats, getStudentAttendance, getUserGroupAccess, getAttendanceTrend, expandGroupIds } from '@/lib/db';
 import { format } from 'date-fns';
 
 export async function GET(req: NextRequest) {
@@ -24,10 +24,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(getAttendanceByEvent(eventId));
   }
 
+  // A parent group ("Religious Education") covers its classes — that's where
+  // the students actually sit.
   if (trendMode) {
     const groupIds = session.role === 'admin'
-      ? (groupId ? [groupId] : undefined)
-      : getUserGroupAccess(session.userId).map(a => a.group_id);
+      ? (groupId ? expandGroupIds([groupId]) : undefined)
+      : expandGroupIds(getUserGroupAccess(session.userId).map(a => a.group_id));
     return NextResponse.json(getAttendanceTrend(groupIds));
   }
 
@@ -36,14 +38,13 @@ export async function GET(req: NextRequest) {
   }
 
   if (session.role === 'admin') {
-    const groupIds = groupId ? [groupId] : undefined;
+    const groupIds = groupId ? expandGroupIds([groupId]) : undefined;
     return NextResponse.json(getAttendanceByDate(date, groupIds));
   }
 
-  const access = getUserGroupAccess(session.userId);
-  const allowedGroupIds = access.map(a => a.group_id);
+  const allowedGroupIds = expandGroupIds(getUserGroupAccess(session.userId).map(a => a.group_id));
   const filterIds = groupId
-    ? allowedGroupIds.filter(id => id === groupId)
+    ? expandGroupIds([groupId]).filter(id => allowedGroupIds.includes(id))
     : allowedGroupIds;
 
   return NextResponse.json(getAttendanceByDate(date, filterIds));

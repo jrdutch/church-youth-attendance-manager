@@ -42,7 +42,7 @@ export default function PageHeader({
               {theme.label}
             </div>
           )}
-          <h1 className="text-2xl font-bold text-white flex items-center gap-2">
+          <h1 className="text-2xl font-bold font-display italic text-white flex items-center gap-2">
             {icon && <span className="ph-icon [&_svg]:text-current">{icon}</span>}
             {title}
           </h1>

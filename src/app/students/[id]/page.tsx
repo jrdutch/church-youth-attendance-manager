@@ -7,6 +7,7 @@ import Avatar from '@/components/Avatar';
 import Badge from '@/components/Badge';
 import Modal from '@/components/Modal';
 import { toast, confirmDialog } from '@/components/Toast';
+import { medicalValue } from '@/lib/medical';
 import { CHURCH_SHORT_NAME } from '@/config';
 import { matchGradeGroupId } from '@/lib/gradeGroup';
 import {
@@ -441,6 +442,7 @@ export default function StudentDetailPage() {
   // Onboarding checklist
   const hasPhoto = !!student.photo_url;
   const hasGroup = !!student.group_id;
+  // "Medical info filled" counts any answer, including "None" — the question was asked.
   const hasMedical = !!(medical?.allergies || medical?.conditions || medical?.medications || medical?.doctor_name);
   const hasContacts = contacts.length > 0;
   const hasDOB = !!student.date_of_birth;
@@ -1422,10 +1424,12 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 }
 
 function MedicalSection({ icon, label, value }: { icon: React.ReactNode; label: string; value?: string }) {
+  // A family answering "None" reads the same as nothing on file here.
+  const real = medicalValue(value);
   return (
     <div>
       <p className="text-xs font-medium text-gray-400 flex items-center gap-1">{icon} {label}</p>
-      <p className={`text-sm mt-0.5 ${value ? 'text-gray-700' : 'text-gray-400'}`}>{value || 'None reported'}</p>
+      <p className={`text-sm mt-0.5 ${real ? 'text-gray-700' : 'text-gray-400'}`}>{real || 'None reported'}</p>
     </div>
   );
 }

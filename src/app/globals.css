@@ -1,4 +1,18 @@
-@import url('https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap');
+/* Brand fonts, self-hosted (SIL Open Font License) — no Google Fonts request,
+   so they also work on the kiosk tablet with a poor connection. */
+@font-face { font-family: "Source Sans 3"; font-weight: 400; font-style: normal; font-display: swap;
+  src: url("/fonts/source-sans-3-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Source Sans 3"; font-weight: 600; font-style: normal; font-display: swap;
+  src: url("/fonts/source-sans-3-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Source Sans 3"; font-weight: 700; font-style: normal; font-display: swap;
+  src: url("/fonts/source-sans-3-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Playfair Display"; font-weight: 700; font-style: italic; font-display: swap;
+  src: url("/fonts/playfair-display-latin-700-italic.woff2") format("woff2"); }
+
+:root {
+  --font-body: "Source Sans 3", "Segoe UI", -apple-system, sans-serif;
+  --font-display: "Playfair Display", Georgia, serif;  /* headlines only */
+}
 
 @tailwind base;
 @tailwind components;
