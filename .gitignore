@@ -33,3 +33,6 @@ public/logo.png
 *.pem
 .vscode/
 .idea/
+
+# Build scratch file — rewritten on every build
+tsconfig.tsbuildinfo
