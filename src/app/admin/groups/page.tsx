@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import Modal from '@/components/Modal';
 import { toast, confirmDialog } from '@/components/Toast';
 import { Plus, Edit, Trash2, Users, ChevronDown, ChevronRight } from 'lucide-react';
@@ -132,12 +133,14 @@ export default function AdminGroupsPage() {
   return (
     <AppShell>
       <div className="space-y-5 max-w-3xl">
-        <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-medium text-gray-900">Ministry Groups</h1>
-          <button onClick={() => { setForm(emptyForm); setShowAdd(true); }} className="btn-filled">
-            <Plus size={16} /> Add Group
-          </button>
-        </div>
+        <PageHeader
+          title="Ministry Groups"
+          actions={
+            <button onClick={() => { setForm(emptyForm); setShowAdd(true); }} className="btn-on-navy">
+              <Plus size={16} /> Add Group
+            </button>
+          }
+        />
 
         {loading ? (
           <div className="flex justify-center py-12">

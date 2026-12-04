@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import Link from 'next/link';
-import { Download, BarChart3, Search, Printer, Church } from 'lucide-react';
+import { Download, BarChart3, Search, Printer, Church, Flame } from 'lucide-react';
 import { format, subDays } from 'date-fns';
 
 interface ReportRow {
@@ -68,22 +69,26 @@ export default function ReportsPage() {
     <AppShell>
       <div className="space-y-6 max-w-5xl">
         {/* Header */}
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div>
-            <h1 className="text-2xl font-medium text-gray-900 flex items-center gap-2">
-              <BarChart3 size={24} className="text-primary-500" /> Attendance Reports
-            </h1>
-            <p className="text-sm text-gray-500 mt-0.5">Per-student attendance statistics for any date range</p>
-          </div>
-          <div className="flex gap-2 flex-wrap">
+        <PageHeader
+          icon={<BarChart3 size={22} className="text-gold-400" />}
+          title="Attendance Reports"
+          subtitle="Per-student attendance statistics for any date range"
+        />
+        <div className="flex gap-2 flex-wrap">
+            <Link href="/print?type=profiles" className="btn-filled flex items-center gap-2 text-sm px-4 py-2">
+              <Printer size={16} /> Class Profile Sheet
+            </Link>
             <Link href="/print?type=roster" className="btn-outlined flex items-center gap-2 text-sm px-4 py-2">
               <Printer size={16} /> Print Roster
             </Link>
             <Link href="/print?type=signin" className="btn-outlined flex items-center gap-2 text-sm px-4 py-2">
-              <Printer size={16} /> Sign-In Sheet
+              <Printer size={16} /> Attendance Sheet
             </Link>
             <Link href="/reports/sacraments" className="btn-outlined flex items-center gap-2 text-sm px-4 py-2">
               <Church size={16} /> Sacrament Prep
+            </Link>
+            <Link href="/reports/streaks" className="btn-outlined flex items-center gap-2 text-sm px-4 py-2">
+              <Flame size={16} /> Streaks
             </Link>
             {data.length > 0 && (
               <button onClick={exportCsv} className="btn-outlined flex items-center gap-2 text-sm px-4 py-2">
@@ -91,7 +96,6 @@ export default function ReportsPage() {
               </button>
             )}
           </div>
-        </div>
 
         {/* Filters */}
         <div className="card p-5">

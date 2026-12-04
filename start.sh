@@ -31,7 +31,7 @@ fi
 
 if [ "$NEEDS_BUILD" = "1" ]; then
   echo ""
-  echo "  Building Youth Attendance Manager..."
+  echo "  Building Faith Formation Hub..."
   echo ""
   if ! npm run build > /tmp/church-build.log 2>&1; then
     echo "  BUILD FAILED — see /tmp/church-build.log"
@@ -57,7 +57,7 @@ done
 PUBLIC_URL=$(grep '^NEXT_PUBLIC_APP_URL=' .env.local 2>/dev/null | cut -d= -f2)
 
 echo "  ============================================"
-echo "  Youth Attendance Manager is running!"
+echo "  Faith Formation Hub is running!"
 echo ""
 echo "  Local:   http://localhost:3000"
 if [ -n "$PUBLIC_URL" ]; then

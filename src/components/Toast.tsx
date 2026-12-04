@@ -27,10 +27,19 @@ export interface ConfirmOptions {
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  /** Optional third choice, e.g. "Delete the whole series" — resolves 'secondary' */
+  secondaryLabel?: string;
   destructive?: boolean;
 }
 
-export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
+/**
+ * Resolves `false` when cancelled, `'confirm'` for the primary action, and
+ * `'secondary'` when a secondaryLabel is supplied and chosen. Both action
+ * values are truthy, so `if (!ok) return;` still reads correctly.
+ */
+export type ConfirmResult = false | 'confirm' | 'secondary';
+
+export function confirmDialog(options: ConfirmOptions): Promise<ConfirmResult> {
   if (typeof window === 'undefined') return Promise.resolve(false);
   return new Promise(resolve => {
     window.dispatchEvent(new CustomEvent('app-confirm', { detail: { options, resolve } }));
@@ -40,7 +49,7 @@ export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
 // ── Renderer (mounted once in root layout) ──────────────────────
 
 interface ToastItem { id: number; kind: ToastKind; message: string; }
-interface ConfirmState { options: ConfirmOptions; resolve: (ok: boolean) => void; }
+interface ConfirmState { options: ConfirmOptions; resolve: (result: ConfirmResult) => void; }
 
 let nextId = 1;
 
@@ -71,8 +80,8 @@ export default function Toaster() {
     };
   }, [remove]);
 
-  function answerConfirm(ok: boolean) {
-    confirm?.resolve(ok);
+  function answerConfirm(result: ConfirmResult) {
+    confirm?.resolve(result);
     setConfirm(null);
   }
 
@@ -118,18 +127,44 @@ export default function Toaster() {
                 <p className="text-sm text-gray-500 mt-1">{confirm.options.message}</p>
               </div>
             </div>
-            <div className="flex gap-3 mt-5">
-              <button onClick={() => answerConfirm(false)} className="btn-outlined flex-1">
-                {confirm.options.cancelLabel || 'Cancel'}
-              </button>
-              <button
-                onClick={() => answerConfirm(true)}
-                className={`flex-1 px-4 py-2 rounded-full text-sm font-medium text-white transition-colors
-                  ${confirm.options.destructive ? 'bg-red-600 hover:bg-red-700' : 'bg-primary-500 hover:bg-primary-700'}`}
-              >
-                {confirm.options.confirmLabel || 'Confirm'}
-              </button>
-            </div>
+            {confirm.options.secondaryLabel ? (
+              /* Three choices — stack them so the labels stay readable */
+              <div className="flex flex-col gap-2 mt-5">
+                <button
+                  onClick={() => answerConfirm('confirm')}
+                  className={`w-full px-4 py-2.5 rounded-full text-sm font-medium text-white transition-colors
+                    ${confirm.options.destructive ? 'bg-red-600 hover:bg-red-700' : 'bg-primary-500 hover:bg-primary-700'}`}
+                >
+                  {confirm.options.confirmLabel || 'Confirm'}
+                </button>
+                <button
+                  onClick={() => answerConfirm('secondary')}
+                  className={`w-full px-4 py-2.5 rounded-full text-sm font-medium border-2 transition-colors
+                    ${confirm.options.destructive
+                      ? 'border-red-300 text-red-700 hover:bg-red-50'
+                      : 'border-primary-300 text-primary-700 hover:bg-primary-50'}`}
+                >
+                  {confirm.options.secondaryLabel}
+                </button>
+                <button onClick={() => answerConfirm(false)}
+                  className="w-full px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-800 transition-colors">
+                  {confirm.options.cancelLabel || 'Cancel'}
+                </button>
+              </div>
+            ) : (
+              <div className="flex gap-3 mt-5">
+                <button onClick={() => answerConfirm(false)} className="btn-outlined flex-1">
+                  {confirm.options.cancelLabel || 'Cancel'}
+                </button>
+                <button
+                  onClick={() => answerConfirm('confirm')}
+                  className={`flex-1 px-4 py-2 rounded-full text-sm font-medium text-white transition-colors
+                    ${confirm.options.destructive ? 'bg-red-600 hover:bg-red-700' : 'bg-primary-500 hover:bg-primary-700'}`}
+                >
+                  {confirm.options.confirmLabel || 'Confirm'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

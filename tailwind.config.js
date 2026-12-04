@@ -8,7 +8,10 @@ module.exports = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Roboto', 'Arial', 'sans-serif'],
+        // Brand fonts — see the @font-face rules in globals.css
+        sans: ['"Source Sans 3"', '"Segoe UI"', '-apple-system', 'Arial', 'sans-serif'],
+        // Playfair ships as bold italic only: pair font-display with italic
+        display: ['"Playfair Display"', 'Georgia', 'serif'],
       },
       colors: {
         // ── CHANGE YOUR CHURCH'S COLORS HERE ─────────────────────

@@ -22,6 +22,10 @@
       }
     ],
     "paths": {
+      "@/lib/flocknote": [
+        "./src/lib/flocknote.ts",
+        "./src/lib/flocknote.stub.ts"
+      ],
       "@/*": [
         "./src/*"
       ]

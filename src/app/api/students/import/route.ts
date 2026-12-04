@@ -1,6 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionFromRequest } from '@/lib/auth';
-import { createStudent, upsertMedicalInfo, createContact, getAllGroups, addAuditLog } from '@/lib/db';
+import {
+  createStudent, updateStudent, upsertMedicalInfo, createContact, updateContact,
+  getContacts, findStudentByName, getAllGroups, addAuditLog,
+} from '@/lib/db';
+
+// Add or update a contact of a given relationship-kind on a student, without
+// creating duplicates: if a matching parent/emergency contact already exists,
+// fill in its blank fields from the CSV; otherwise create one.
+function upsertContact(
+  studentId: number,
+  kind: 'parent' | 'emergency',
+  data: { first_name: string; last_name: string; relationship: string; phone?: string; email?: string; is_primary: number; can_pickup: number }
+) {
+  const existing = getContacts(studentId);
+  const match = existing.find(c =>
+    kind === 'parent' ? c.is_primary === 1 : c.is_primary === 0
+  );
+  if (match) {
+    updateContact(match.id, {
+      // Only fill blanks / prefer the CSV's non-empty values
+      first_name: data.first_name || match.first_name,
+      last_name: data.last_name || match.last_name,
+      relationship: data.relationship || match.relationship,
+      phone: data.phone || match.phone,
+      email: data.email || match.email,
+    });
+  } else {
+    createContact(studentId, data);
+  }
+}
 
 const COL = {
   firstName:      ['First Name', 'first_name', 'Child First Name'],
@@ -110,7 +139,7 @@ export async function POST(req: NextRequest) {
   if (rows.length === 0) return NextResponse.json({ error: 'No data rows found' }, { status: 400 });
 
   const groups = getAllGroups();
-  const results: { name: string; student_id: number }[] = [];
+  const results: { name: string; student_id: number; action?: string }[] = [];
   const errors: { row: number; error: string }[] = [];
 
   for (let i = 0; i < rows.length; i++) {
@@ -137,18 +166,40 @@ export async function POST(req: NextRequest) {
     if (birthdateRaw) { const d = new Date(birthdateRaw); if (!isNaN(d.getTime())) dob = d.toISOString().split('T')[0]; }
 
     try {
-      const studentId = createStudent({
+      // Update an existing student (matched by name) instead of duplicating —
+      // so the same template can fill in missing contacts/details later.
+      const existing = findStudentByName(firstName, lastName);
+      const studentFields = {
         first_name: firstName, last_name: lastName,
         date_of_birth: dob, grade, group_id: group?.id,
-        notes: row['notes'] || undefined,
-        is_new_student: 1, enrolled_date: new Date().toISOString().split('T')[0],
         gender: pick(row, COL.gender) || undefined,
         shirt_size: pick(row, COL.shirtSize) || undefined,
         school: pick(row, COL.school) || undefined,
         sacraments_received: normalizeSacraments(pick(row, COL.sacraments)) || undefined,
-        photo_release: /yes|true|1/i.test(pick(row, COL.photoRelease)) ? 1 : 0,
-        parents_are_members: /yes|true|1/i.test(pick(row, COL.parentsMembers)) ? 1 : 0,
-      });
+      };
+      let studentId: number;
+      let action: string;
+      if (existing) {
+        studentId = existing.id;
+        // Only overwrite with values the CSV actually provides (don't blank fields)
+        const patch: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(studentFields)) {
+          if (v !== undefined && v !== '' && k !== 'first_name' && k !== 'last_name') patch[k] = v;
+        }
+        if (/yes|true|1/i.test(pick(row, COL.photoRelease))) patch.photo_release = 1;
+        if (/yes|true|1/i.test(pick(row, COL.parentsMembers))) patch.parents_are_members = 1;
+        if (Object.keys(patch).length) updateStudent(studentId, patch);
+        action = 'updated';
+      } else {
+        studentId = createStudent({
+          ...studentFields,
+          notes: row['notes'] || undefined,
+          is_new_student: 1, enrolled_date: new Date().toISOString().split('T')[0],
+          photo_release: /yes|true|1/i.test(pick(row, COL.photoRelease)) ? 1 : 0,
+          parents_are_members: /yes|true|1/i.test(pick(row, COL.parentsMembers)) ? 1 : 0,
+        });
+        action = 'created';
+      }
 
       const foodAllergies = pick(row, COL.foodAllergies);
       const medAllergies = pick(row, COL.medAllergies);
@@ -159,20 +210,21 @@ export async function POST(req: NextRequest) {
 
       const parentName = pick(row, COL.parentName);
       const parentPhone = pick(row, COL.parentPhone);
-      if (parentName || parentPhone) {
+      const parentEmail = pick(row, COL.parentEmail);
+      if (parentName || parentPhone || parentEmail) {
         const parts = parentName.trim().split(/\s+/);
-        createContact(studentId, { first_name: parts[0] || 'Parent', last_name: parts.slice(1).join(' ') || '', relationship: 'parent', phone: parentPhone || undefined, email: pick(row, COL.parentEmail) || undefined, is_primary: 1, can_pickup: 1 });
+        upsertContact(studentId, 'parent', { first_name: parts[0] || 'Parent', last_name: parts.slice(1).join(' ') || '', relationship: 'parent', phone: parentPhone || undefined, email: parentEmail || undefined, is_primary: 1, can_pickup: 1 });
       }
 
       const emergencyName = pick(row, COL.emergencyName);
       const emergencyPhone = pick(row, COL.emergencyPhone);
       if (emergencyName || emergencyPhone) {
         const parts = emergencyName.trim().split(/\s+/);
-        createContact(studentId, { first_name: parts[0] || 'Emergency', last_name: parts.slice(1).join(' ') || '', relationship: pick(row, COL.emergencyRel) || 'emergency', phone: emergencyPhone || undefined, is_primary: 0, can_pickup: 0 });
+        upsertContact(studentId, 'emergency', { first_name: parts[0] || 'Emergency', last_name: parts.slice(1).join(' ') || 'Contact', relationship: pick(row, COL.emergencyRel) || 'emergency', phone: emergencyPhone || undefined, is_primary: 0, can_pickup: 0 });
       }
 
-      addAuditLog(session.userId, session.name, 'student_imported', 'student', studentId, `${firstName} ${lastName} imported from CSV`);
-      results.push({ name: `${firstName} ${lastName}`, student_id: studentId });
+      addAuditLog(session.userId, session.name, 'student_imported', 'student', studentId, `${firstName} ${lastName} ${action} from CSV`);
+      results.push({ name: `${firstName} ${lastName}`, student_id: studentId, action });
     } catch (err) {
       errors.push({ row: i + 2, error: String(err) });
     }
@@ -185,5 +237,7 @@ export async function POST(req: NextRequest) {
       errors: errors.map(e => `Row ${e.row}: ${e.error}`),
     });
   }
-  return NextResponse.json({ ok: true, imported: results.length, errors, results });
+  const created = results.filter(r => r.action === 'created').length;
+  const updated = results.filter(r => r.action === 'updated').length;
+  return NextResponse.json({ ok: true, imported: results.length, created, updated, errors, results });
 }

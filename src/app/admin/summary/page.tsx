@@ -2,14 +2,17 @@
 
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import { toast } from '@/components/Toast';
-import { Mail, Send, CheckCircle, AlertTriangle, CalendarCheck, Cake, UserPlus, HeartHandshake } from 'lucide-react';
+import { Mail, Send, CheckCircle, AlertTriangle, CalendarCheck, Cake, UserPlus, HeartHandshake, Users } from 'lucide-react';
 
 interface Status {
   configured: boolean;
   to: string | null;
   last_sent: string | null;
 }
+interface Team { day: string; recipients: string[]; }
+interface Teams { catechist: Team; core_team: Team; }
 interface Preview {
   attendance: { date: string; count: number }[];
   newStudents: { first_name: string; last_name: string }[];
@@ -21,8 +24,10 @@ interface Preview {
 export default function SummaryPage() {
   const [status, setStatus] = useState<Status | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [teams, setTeams] = useState<Teams | null>(null);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [sendingRole, setSendingRole] = useState<string | null>(null);
 
   async function load() {
     setLoading(true);
@@ -31,6 +36,7 @@ export default function SummaryPage() {
       const data = await res.json();
       setStatus(data.status);
       setPreview(data.preview);
+      setTeams(data.teams);
     } finally {
       setLoading(false);
     }
@@ -53,19 +59,40 @@ export default function SummaryPage() {
     }
   }
 
+  async function sendTeam(role: 'catechist' | 'core_team') {
+    setSendingRole(role);
+    try {
+      const res = await fetch('/api/admin/summary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      toast.success(
+        data.sent === 0
+          ? 'Nobody had anything to report this week — no emails sent.'
+          : `Sent to ${data.sent} ${data.sent === 1 ? 'person' : 'people'}${data.skipped ? `, ${data.skipped} skipped (nothing to report)` : ''}.`
+      );
+      if (data.errors?.length) toast.error(data.errors[0]);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Send failed');
+    } finally {
+      setSendingRole(null);
+    }
+  }
+
   const totalCheckins = preview?.attendance.reduce((a, b) => a + b.count, 0) ?? 0;
 
   return (
     <AppShell>
       <div className="max-w-2xl space-y-5">
-        <div>
-          <h1 className="text-2xl font-medium text-gray-900 flex items-center gap-2">
-            <Mail size={24} className="text-primary-500" /> Weekly Email Summary
-          </h1>
-          <p className="text-sm text-gray-500 mt-0.5">
-            A digest of attendance, new faces, birthdays, and follow-ups — sent automatically once a week
-          </p>
-        </div>
+        <PageHeader
+          icon={<Mail size={22} className="text-gold-400" />}
+          title="Weekly Email Summary"
+          subtitle="A digest of attendance, new faces, birthdays, and follow-ups — sent automatically once a week"
+        />
 
         {loading ? (
           <div className="flex justify-center py-12">
@@ -86,7 +113,7 @@ export default function SummaryPage() {
                       : ' · nothing sent yet'}
                   </p>
                   <p className="text-xs text-gray-400 mt-0.5">
-                    Sends automatically once a week whenever the app is in use
+                    Sends automatically once a week at 7:10 AM — no sign-in needed
                   </p>
                 </div>
                 <button onClick={sendNow} disabled={sending} className="btn-filled flex-shrink-0 text-sm">
@@ -115,6 +142,60 @@ SUMMARY_EMAIL_TO=you@yourchurch.org`}</pre>
                       (requires 2-step verification). Use that as SMTP_PASS — not your regular password.
                     </p>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* Team recaps — scoped to each person's own groups */}
+            {status?.configured && teams && (
+              <div className="card p-5">
+                <div className="flex items-start gap-3 mb-1">
+                  <Users size={20} className="text-primary-500 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold text-gray-900">Team recaps</p>
+                    <p className="text-sm text-gray-500">
+                      A shorter weekly email for catechists and core team — attendance, students absent
+                      3+ weeks, new students and birthdays, limited to their own groups. Sacramental prep
+                      concerns are not included.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2 mt-4">
+                  {([
+                    ['catechist', 'Catechists', teams.catechist],
+                    ['core_team', 'Core Team', teams.core_team],
+                  ] as const).map(([role, label, team]) => (
+                    <div key={role} className="rounded-xl border border-gray-200 p-4 flex flex-col gap-3">
+                      <div>
+                        <p className="font-medium text-gray-900">{label}</p>
+                        <p className="text-xs text-gray-500 mt-0.5">{team.day} mornings, 7:10 AM</p>
+                      </div>
+                      <div className="flex-1">
+                        {team.recipients.length === 0 ? (
+                          <p className="text-sm text-amber-700 bg-amber-50 rounded-lg px-3 py-2">
+                            No one yet — needs an active account with the {label.toLowerCase()} role
+                            and at least one group assigned.
+                          </p>
+                        ) : (
+                          <p className="text-sm text-gray-600">
+                            <strong>{team.recipients.length}</strong> recipient{team.recipients.length !== 1 ? 's' : ''}:{' '}
+                            {team.recipients.join(', ')}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        onClick={() => sendTeam(role)}
+                        disabled={sendingRole !== null || team.recipients.length === 0}
+                        className="btn-outlined text-sm w-full justify-center disabled:opacity-40"
+                      >
+                        {sendingRole === role
+                          ? <div className="w-4 h-4 border-2 border-primary-500 border-t-transparent rounded-full animate-spin" />
+                          : <Send size={15} />}
+                        Send Now
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import Badge from '@/components/Badge';
 import Avatar from '@/components/Avatar';
 import { StatCardsSkeleton, PanelsSkeleton, ListSkeleton } from '@/components/Skeleton';
@@ -158,8 +159,9 @@ export default function DashboardPage() {
   const setupComplete = setupSteps.every(s => s.done);
   const showSetup = setup && !setupComplete && !setupDismissed;
 
-  const checkedIn = records.filter(r => r.check_in_time && !r.check_out_time).length;
-  const checkedOut = records.filter(r => r.check_out_time).length;
+  // Present or not — anyone marked present counts, including older records
+  // that also carry a check-out time.
+  const checkedIn = records.filter(r => r.check_in_time).length;
   const totalToday = records.length;
   const avgAttendance = stats.length
     ? Math.round(stats.reduce((sum, s) => sum + s.count, 0) / stats.length)
@@ -167,7 +169,6 @@ export default function DashboardPage() {
 
   const statCards = [
     { label: 'Present Today', value: checkedIn },
-    { label: 'Checked Out',   value: checkedOut },
     { label: 'Total Today',   value: totalToday },
     { label: '30-Day Avg',    value: avgAttendance },
   ];
@@ -175,7 +176,7 @@ export default function DashboardPage() {
   const topLevelGroups = groups.filter((g: Group & { parent_id?: number }) => !g.parent_id);
   const byGroup = topLevelGroups.map(g => ({
     ...g,
-    count: records.filter(r => r.group_name === g.name && r.check_in_time && !r.check_out_time).length,
+    count: records.filter(r => r.group_name === g.name && r.check_in_time).length,
   }));
 
   const trendMax = Math.max(...trend.map(t => t.count), 1);
@@ -185,12 +186,7 @@ export default function DashboardPage() {
       <div className="space-y-6">
 
         {/* Page header */}
-        <div>
-          <h1 className="text-2xl font-medium text-gray-900">Dashboard</h1>
-          <p className="text-sm text-gray-500 mt-0.5">
-            {format(new Date(), 'EEEE, MMMM d, yyyy')}
-          </p>
-        </div>
+        <PageHeader title="Dashboard" subtitle={format(new Date(), 'EEEE, MMMM d, yyyy')} />
 
         {loading ? (
           <div className="space-y-6">
@@ -494,15 +490,14 @@ export default function DashboardPage() {
                         <p className="text-sm font-medium text-gray-900 truncate">
                           {r.first_name} {r.last_name}
                         </p>
-                        <p className="text-xs text-gray-400">
-                          In: {r.check_in_time
-                            ? new Date(r.check_in_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                            : '—'}
-                          {r.check_out_time && ` · Out: ${new Date(r.check_out_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
-                        </p>
+                        {r.check_in_time && (
+                          <p className="text-xs text-gray-400">
+                            Marked present {new Date(r.check_in_time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                          </p>
+                        )}
                       </div>
                       {r.group_name && <Badge label={r.group_name} color={r.group_color} />}
-                      <span className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${r.check_out_time ? 'bg-gray-300' : 'bg-green-500'}`} />
+                      <span className="w-2.5 h-2.5 rounded-full flex-shrink-0 bg-green-500" />
                     </div>
                   ))}
                   {records.length > 15 && (

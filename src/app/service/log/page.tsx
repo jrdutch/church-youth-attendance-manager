@@ -3,6 +3,7 @@
 import { useEffect, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import AppShell from '@/components/AppShell';
+import PageHeader from '@/components/PageHeader';
 import { CheckCircle, AlertCircle, Sparkles, Info } from 'lucide-react';
 import Link from 'next/link';
 
@@ -88,10 +89,7 @@ function LogServiceForm() {
       <div className="max-w-xl space-y-5">
 
         {/* Header */}
-        <div>
-          <h1 className="text-2xl font-medium text-gray-900">Log Service</h1>
-          <p className="text-sm text-gray-500 mt-0.5">Record service for a student in grades 6–12</p>
-        </div>
+        <PageHeader title="Log Service" subtitle="Record service for a student in grades 6–12" />
 
         {success && (
           <div className="flex items-center gap-3 p-4 bg-green-50 border border-green-200 rounded-xl text-green-800">
