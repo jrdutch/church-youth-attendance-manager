@@ -5,33 +5,57 @@ import { routeAccess, safeNextPath } from '../src/lib/access-policy.ts';
 // Anonymous access is the thing most likely to regress by accident, so these
 // lock down exactly which URLs answer without a session.
 
-test('only the four self-protecting API routes are public', () => {
+test('only the self-protecting API routes are public', () => {
   for (const p of [
     '/api/auth/login',
     '/api/auth/setup',
     '/api/webhook/registration',
     '/api/cron/run',
+    '/api/kiosk/pair',               // rate limited; the code is the credential
   ]) assert.equal(routeAccess(p), 'public', `${p} should be public`);
 });
 
-test('kiosk endpoints require a session', () => {
+test('kiosk routes are reachable by a paired tablet, never anonymously', () => {
   for (const p of [
     '/kiosk',
-    '/api/attendance/checkin',
-    '/api/attendance/checkout',      // leaked authorized pickup adults
-    '/api/attendance/correct',
-    '/api/guests/checkin',
+    '/api/kiosk/roster',
+    '/api/kiosk/events',
     '/api/kiosk/leaders',
     '/api/kiosk/verify-pin',
+    '/api/attendance',
+    '/api/attendance/checkin',
+    '/api/attendance/correct',
+    '/api/guests/checkin',
     '/api/leaders/checkin',
-    '/api/service/lookup',           // leaked student names and grades
-  ]) assert.equal(routeAccess(p), 'signed-in', `${p} must not be public`);
+    '/api/service/lookup',
+  ]) assert.equal(routeAccess(p), 'kiosk', `${p} should be kiosk-level`);
+});
+
+test('a kiosk tablet cannot reach anything beyond the kiosk', () => {
+  for (const p of [
+    '/api/students',                 // whole records: medical, custody, family
+    '/api/students/12',
+    '/api/attendance/checkout',      // authorized pickup adults
+    '/api/reports',
+    '/api/moments',
+    '/api/thresholds',
+    '/dashboard',
+    '/students',
+    '/print',
+  ]) assert.notEqual(routeAccess(p), 'kiosk', `${p} must NOT be kiosk-reachable`);
+});
+
+test('kiosk access is by exact path, so sub-paths do not inherit it', () => {
+  // /api/attendance is kiosk-level; its children must not be
+  assert.equal(routeAccess('/api/attendance'), 'kiosk');
+  assert.equal(routeAccess('/api/attendance/report'), 'signed-in');
+  assert.equal(routeAccess('/api/kiosk/roster/all'), 'signed-in');
 });
 
 test('student and family data requires a session', () => {
   for (const p of [
     '/api/students', '/api/students/12', '/api/groups', '/api/events',
-    '/api/attendance', '/api/reports', '/api/moments', '/api/thresholds',
+    '/api/reports', '/api/moments', '/api/thresholds',
     '/dashboard', '/students', '/families', '/reports', '/print', '/path',
   ]) assert.equal(routeAccess(p), 'signed-in', `${p} must not be public`);
 });

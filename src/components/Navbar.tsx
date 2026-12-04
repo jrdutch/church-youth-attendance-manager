@@ -8,7 +8,7 @@ import GlobalSearch from '@/components/GlobalSearch';
 import { APP_NAME } from '@/config';
 import {
   LayoutDashboard, Users, CalendarCheck, CalendarDays, MessageCircle, ListChecks,
-  Footprints, UserCheck, ShieldCheck, Menu, X, LogOut, ChevronDown, UserCog,
+  Footprints, UserCheck, ShieldCheck, Menu, X, LogOut, ChevronDown, UserCog, Monitor,
   BarChart3, ScrollText, UserPlus, Award, DatabaseBackup, Mail, Link2, Home,
   Printer, Church, Flame, Settings, Route,
 } from 'lucide-react';
@@ -82,6 +82,7 @@ const SECTIONS: NavSection[] = [
       { href: '/admin/guests', label: 'Guests', icon: UserPlus, adminOnly: true },
       { href: '/admin/import', label: 'Import CSV', icon: Users, adminOnly: true },
       { href: '/admin/flocknote', label: 'Flocknote Sync', icon: Link2, adminOnly: true },
+      { href: '/admin/kiosk-devices', label: 'Kiosk Tablets', icon: Monitor, adminOnly: true },
       { href: '/admin/backups', label: 'Backups', icon: DatabaseBackup, adminOnly: true },
       { href: '/admin/summary', label: 'Weekly Email', icon: Mail, adminOnly: true },
       { href: '/admin/audit', label: 'Audit Log', icon: ScrollText, adminOnly: true },

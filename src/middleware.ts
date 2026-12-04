@@ -2,12 +2,20 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { getSessionFromRequest } from '@/lib/auth';
 import { routeAccess } from '@/lib/access-policy';
+import { getKioskDeviceFromRequest } from '@/lib/kioskDevice';
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
   const access = routeAccess(pathname);
   if (access === 'public') {
+    return NextResponse.next();
+  }
+
+  // A paired tablet reaches the kiosk and nothing else. The routes themselves
+  // re-check that the device hasn't been revoked, so revoking takes effect at
+  // once even though the cookie is long-lived.
+  if (access === 'kiosk' && await getKioskDeviceFromRequest(req)) {
     return NextResponse.next();
   }
 

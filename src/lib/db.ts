@@ -56,6 +56,20 @@ function initSchema(db: Database.Database) {
   try { db.exec('ALTER TABLE users ADD COLUMN last_seen_at TEXT'); } catch {}
 
   // One-time links that let a new user choose their own password, so an admin
+  // A tablet signed in as a device rather than a person: it never expires, so
+  // nobody has to sign in before Sunday, but it reaches only the kiosk.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS kiosk_devices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      token_hash TEXT NOT NULL,
+      created_by INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_used_at TEXT,
+      revoked_at TEXT
+    )
+  `);
+
   // never has to invent one and send it around.
   db.exec(`
     CREATE TABLE IF NOT EXISTS user_setup_tokens (
@@ -467,6 +481,65 @@ export function createUser(name: string, email: string, password: string, role: 
     INSERT INTO users (name, email, password_hash, role, must_change_password) VALUES (?, ?, ?, ?, 1)
   `).run(name, email, hash, role);
   return result.lastInsertRowid as number;
+}
+
+// ── Kiosk devices ───────────────────────────────────────────────────
+// The tablet activates once with a pairing code, then holds a long-lived
+// cookie. The code is shown to the admin once and only its hash is stored,
+// so a copy of the database doesn't let anyone pair a new device.
+
+export interface KioskDevice {
+  id: number;
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_by_name?: string | null;
+}
+
+/** Creates a device and returns the pairing code — shown once, never stored. */
+export function createKioskDevice(name: string, createdBy: number): { id: number; code: string } {
+  const secret = randomBytes(24).toString('base64url');
+  const id = getDb().prepare(
+    'INSERT INTO kiosk_devices (name, token_hash, created_by) VALUES (?, ?, ?)'
+  ).run(name.trim(), bcrypt.hashSync(secret, 10), createdBy).lastInsertRowid as number;
+  // The id prefix lets verification find the one row to compare against.
+  return { id, code: `${id}.${secret}` };
+}
+
+/** Checks a pairing code. Returns the device, or null if unknown or revoked. */
+export function verifyKioskDeviceCode(code: string): KioskDevice | null {
+  const [idPart, secret] = String(code || '').split('.');
+  const id = Number(idPart);
+  if (!id || !secret) return null;
+  const row = getDb().prepare('SELECT * FROM kiosk_devices WHERE id = ?').get(id) as
+    (KioskDevice & { token_hash: string }) | undefined;
+  if (!row || row.revoked_at) return null;
+  if (!bcrypt.compareSync(secret, row.token_hash)) return null;
+  return row;
+}
+
+/** Still allowed to act? Called on every kiosk request, so revoking is immediate. */
+export function isKioskDeviceActive(id: number): boolean {
+  const row = getDb().prepare('SELECT revoked_at FROM kiosk_devices WHERE id = ?').get(id) as
+    { revoked_at: string | null } | undefined;
+  return !!row && !row.revoked_at;
+}
+
+export function touchKioskDevice(id: number) {
+  getDb().prepare("UPDATE kiosk_devices SET last_used_at = datetime('now') WHERE id = ?").run(id);
+}
+
+export function listKioskDevices(): KioskDevice[] {
+  return getDb().prepare(`
+    SELECT d.id, d.name, d.created_at, d.last_used_at, d.revoked_at, u.name as created_by_name
+    FROM kiosk_devices d LEFT JOIN users u ON u.id = d.created_by
+    ORDER BY d.revoked_at IS NOT NULL, d.created_at DESC
+  `).all() as KioskDevice[];
+}
+
+export function revokeKioskDevice(id: number) {
+  getDb().prepare("UPDATE kiosk_devices SET revoked_at = datetime('now') WHERE id = ?").run(id);
 }
 
 // ── Password setup links ────────────────────────────────────────────

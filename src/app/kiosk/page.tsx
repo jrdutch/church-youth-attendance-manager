@@ -159,13 +159,14 @@ export default function KioskPage() {
 
   const loadData = useCallback(() => {
     setLoading(true);
+    // Both endpoints a paired tablet may read: the roster carries names and
+    // photos only, never medical or household details.
     Promise.all([
-      fetch('/api/students').then(r => r.json()),
-      fetch('/api/groups').then(r => r.json()),
-      fetch(`/api/events?from=${today}&to=${today}`).then(r => r.json()),
-    ]).then(([s, g, evs]) => {
-      setStudents(Array.isArray(s) ? s : []);
-      setGroups(Array.isArray(g) ? g : []);
+      fetch('/api/kiosk/roster').then(r => r.json()),
+      fetch('/api/kiosk/events').then(r => r.json()),
+    ]).then(([roster, evs]) => {
+      setStudents(Array.isArray(roster?.students) ? roster.students : []);
+      setGroups(Array.isArray(roster?.groups) ? roster.groups : []);
       const list: KioskEvent[] = Array.isArray(evs) ? evs : [];
       setTodaysEvents(list);
       // Auto-select when there's exactly one event today; keep current if still valid
